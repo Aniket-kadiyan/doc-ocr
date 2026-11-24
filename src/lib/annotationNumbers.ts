@@ -1,17 +1,24 @@
+import { isNoteAnnotation } from "@/lib/notes";
 import type { Annotation } from "@/types/annotation";
 
 /**
  * Keep visible value balloons numbered contiguously without changing their
- * stable ids or the array's rendering order. Existing balloon numbers define
- * the order; the original array position breaks ties in malformed/legacy data.
+ * stable ids or the array's rendering order. Notes blocks always take the last
+ * numbers; within each group existing balloon numbers define the order, and
+ * the original array position breaks ties in malformed/legacy data.
  */
 export function renumberValueAnnotations(
   annotations: Annotation[]
 ): Annotation[] {
   const orderedValues = annotations
-    .map((annotation, index) => ({ annotation, index }))
+    .map((annotation, index) => ({
+      annotation,
+      index,
+      note: isNoteAnnotation(annotation) ? 1 : 0,
+    }))
     .filter(({ annotation }) => annotation.kind !== "label")
     .sort((left, right) => {
+      if (left.note !== right.note) return left.note - right.note;
       const leftNumber = Number.isFinite(left.annotation.number)
         ? left.annotation.number
         : Number.MAX_SAFE_INTEGER;

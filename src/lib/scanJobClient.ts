@@ -95,6 +95,8 @@ interface ApiScanJobSnapshot {
   overlay?: ApiScanOverlay | null;
   error?: string | null;
   result?: ApiSegmentResponse | null;
+  /** Everything read so far, while the scan is still running. */
+  partial_result?: ApiSegmentResponse | null;
 }
 
 export interface RunScanJobOptions {
@@ -109,6 +111,11 @@ export interface RunScanJobOptions {
   displayScale?: number;
   existingValueBoxes?: BBox[];
   onProgress?: (progress: ScanProgress) => void;
+  /**
+   * Values read so far, cumulative, each time the backend publishes more.
+   * The final result still arrives as the return value.
+   */
+  onPartialResult?: (partial: ScanJobResult) => void;
 }
 
 export interface ScanJobResult {
@@ -316,9 +323,9 @@ export function abandonScanJob(jobId: string): void {
 }
 
 /**
- * Run one backend scan job and return candidates only after it succeeds.
- * Polling exposes genuine stage/counter progress without publishing partial
- * annotations into the drawing.
+ * Run one backend scan job and return its complete result once it succeeds.
+ * While it runs, values already read are handed to ``onPartialResult`` so
+ * they can be shown before the slower passes finish.
  */
 export async function runScanJob({
   sourceCanvas,
@@ -330,6 +337,7 @@ export async function runScanJob({
   displayScale = 1,
   existingValueBoxes = [],
   onProgress,
+  onPartialResult,
 }: RunScanJobOptions): Promise<ScanJobResult> {
   const blob = await new Promise<Blob>((resolve, reject) => {
     sourceCanvas.toBlob((encoded) => {
@@ -392,6 +400,7 @@ export async function runScanJob({
 
   let snapshot = (await created.json()) as ApiScanJobSnapshot;
   onProgress?.(toProgress(snapshot, displayScale));
+  let publishedPartialSize = 0;
 
   while (
     snapshot.status === "queued" ||
@@ -413,6 +422,17 @@ export async function runScanJob({
     }
     snapshot = (await response.json()) as ApiScanJobSnapshot;
     onProgress?.(toProgress(snapshot, displayScale));
+    const partial = snapshot.partial_result;
+    const partialSize = partial?.candidate_outcomes?.length ?? 0;
+    if (
+      partial &&
+      onPartialResult &&
+      snapshot.status === "running" &&
+      partialSize > publishedPartialSize
+    ) {
+      publishedPartialSize = partialSize;
+      onPartialResult(toScanJobResult(partial, bbox, displayScale));
+    }
   }
 
   if (snapshot.status === "failed") {
@@ -430,9 +450,18 @@ export async function runScanJob({
     throw new Error("Auto-balloon scan completed without a result");
   }
 
-  const regions = snapshot.result.coordinate_space === "page"
+  return toScanJobResult(snapshot.result, bbox, displayScale);
+}
+
+/** Bring one serialized scan result, final or partial, into viewer space. */
+function toScanJobResult(
+  result: ApiSegmentResponse,
+  bbox: BBox,
+  displayScale: number
+): ScanJobResult {
+  const regions = result.coordinate_space === "page"
     ? mapPageSegmentRegions(
-        snapshot.result.regions ?? [],
+        result.regions ?? [],
         // Viewer-space bounds, not the scanned canvas: that canvas may be a
         // higher-resolution render, and its own size would validate hi-res
         // coordinates as in-bounds and place every balloon off the drawing.
@@ -440,13 +469,13 @@ export async function runScanJob({
         displayScale
       )
     : mapSegmentRegions(
-        snapshot.result.regions ?? [],
+        result.regions ?? [],
         bbox,
         displayScale
       );
-  const coordinateSpace = snapshot.result.coordinate_space ?? "scope";
+  const coordinateSpace = result.coordinate_space ?? "scope";
   const mappedOutcomes = mapSegmentCandidateOutcomes(
-    snapshot.result.candidate_outcomes ?? [],
+    result.candidate_outcomes ?? [],
     bbox,
     displayScale,
     coordinateSpace
@@ -456,12 +485,12 @@ export async function runScanJob({
   );
   const legacyReviewRegions = coordinateSpace === "page"
     ? mapPageSegmentRegions(
-        snapshot.result.review_candidates ?? [],
+        result.review_candidates ?? [],
         bbox,
         displayScale
       )
     : mapSegmentRegions(
-        snapshot.result.review_candidates ?? [],
+        result.review_candidates ?? [],
         bbox,
         displayScale
       );
@@ -480,26 +509,26 @@ export async function runScanJob({
   );
   const detected = Math.max(
     0,
-    snapshot.result.detected_count ?? regions.length
+    result.detected_count ?? regions.length
   );
   const recognized = Math.max(
     0,
     Math.min(
       detected,
-      snapshot.result.recognized_count ??
+      result.recognized_count ??
         regions.filter((region) => region.recognized).length
     )
   );
   // Compatibility guard for completed jobs produced by an older backend that
   // reported a negative unread_count after final duplicate consolidation.
   const unread = detected - recognized;
-  const eligible = snapshot.result.eligible_count ?? regions.length;
+  const eligible = result.eligible_count ?? regions.length;
   const excluded =
-    snapshot.result.excluded_count ?? Math.max(0, recognized - eligible);
+    result.excluded_count ?? Math.max(0, recognized - eligible);
   const reviewRequired =
-    snapshot.result.review_count ?? reviewCandidates.length;
-  const filterRuleCounts = snapshot.result.filter_rule_counts ?? {};
-  const skippedExisting = snapshot.result.skipped_existing_count ?? 0;
+    result.review_count ?? reviewCandidates.length;
+  const filterRuleCounts = result.filter_rule_counts ?? {};
+  const skippedExisting = result.skipped_existing_count ?? 0;
 
   return {
     regions,

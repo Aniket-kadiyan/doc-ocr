@@ -30,6 +30,7 @@ import {
   stopAutoBalloonScan,
 } from "@/lib/clientOcr";
 import { filterNewScanRegions } from "@/lib/scanCandidates";
+import type { ScanJobResult } from "@/lib/scanJobClient";
 import {
   ignoreScanCandidate,
   mergeScanCandidates,
@@ -1284,6 +1285,37 @@ export function DrawingViewer() {
             // The rendered page still provides a complete OCR fallback.
           }
         }
+        // Values arrive batch by batch while the notes and GD&T passes still
+        // run. Each batch becomes real balloons at once, through the same
+        // filter as the final result; commits run one after another so a
+        // later batch sees the balloons of the one before.
+        let partialAdded = 0;
+        let partialCommits: Promise<void> = Promise.resolve();
+        const commitPartial = (partial: ScanJobResult) => {
+          partialCommits = partialCommits
+            .then(async () => {
+              if (projectIdRef.current !== projectAtStart) return;
+              const accepted = filterNewScanRegions(
+                partial.regions,
+                useAnnotationStore.getState().annotations,
+                scanPage,
+                undefined,
+                scopeKind
+              ).accepted;
+              if (accepted.length === 0) return;
+              addAnnotations(
+                annotationsFromRegions(accepted, scanPage, Date.now())
+              );
+              partialAdded += accepted.length;
+              await saveAnnotations(
+                projectAtStart,
+                useAnnotationStore.getState().annotations
+              );
+            })
+            // A failed early save is retried by the final commit, which
+            // saves every balloon on the page.
+            .catch(() => undefined);
+        };
         const scanResult = await runAutoBalloonScan({
           sourceCanvas: scanCanvas,
           sourcePdf,
@@ -1299,6 +1331,7 @@ export function DrawingViewer() {
                 annotation.kind !== "label" && annotation.page === scanPage
             )
             .map((annotation) => annotation.bbox),
+          onPartialResult: commitPartial,
           onProgress: (progress) => {
             const displayedProgress = sectionLabel
               ? {
@@ -1321,8 +1354,12 @@ export function DrawingViewer() {
           );
         }
 
+        await partialCommits;
+
         // Recheck against the live store immediately before the single batch
-        // insertion so existing manual or edited balloons always win.
+        // insertion so existing manual or edited balloons always win. Values
+        // already committed from a partial result are skipped here as
+        // existing balloons.
         const liveAnnotations = useAnnotationStore.getState().annotations;
         const filtered = filterNewScanRegions(
           scanResult.regions,
@@ -1452,7 +1489,7 @@ export function DrawingViewer() {
         setScanScope(null);
         const summary: ScanCompletionSummary = {
           scopeKind,
-          added: newAnnotations.length,
+          added: partialAdded + newAnnotations.length,
           detected: scanResult.detected,
           recognized: scanResult.recognized,
           eligible: scanResult.eligible,
@@ -1461,14 +1498,17 @@ export function DrawingViewer() {
           unread: scanResult.unread,
           skippedExisting:
             scanResult.skippedExisting +
-            filtered.skippedExisting +
+            Math.max(0, filtered.skippedExisting - partialAdded) +
             mergedCandidates.skippedAccepted,
           skippedDuplicates:
             filtered.skippedDuplicates +
             mergedCandidates.mergedDuplicates,
         };
         setScanSummary(summary);
-        if (newAnnotations.length === 0 && addedCandidateCount === 0) {
+        if (
+          partialAdded + newAnnotations.length === 0 &&
+          addedCandidateCount === 0
+        ) {
           setSelectionError(
             scopeKind === "page"
               ? "No new accepted or unresolved detections were found."
@@ -1483,8 +1523,8 @@ export function DrawingViewer() {
           setSelectionError(
             options.sectionPosition
               ? sectionLabel +
-                  " stopped. Earlier completed sections remain saved; no results from this section were added."
-              : "Scan stopped. No balloons or review candidates were added."
+                  " stopped. Earlier completed sections and values already read remain saved."
+              : "Scan stopped. Values already read remain as balloons; no review candidates were added."
           );
           return { status: "cancelled" };
         } else {

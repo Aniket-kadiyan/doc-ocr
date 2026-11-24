@@ -48,6 +48,7 @@ DEFAULT_TOLERANCE = 0.0
 # Unsigned decimal used by tolerance expressions. Leading-decimal OCR forms
 # such as .1 are accepted as well as 0.1 and whole numbers.
 _TOLERANCE_NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_COMMA_DECIMAL = re.compile(r"(?<=\d),(?=\d)")
 
 
 class ChecksheetConfigurationError(RuntimeError):
@@ -371,8 +372,10 @@ def parse_range(
     tolerance_text: str,
 ) -> dict[str, int | float] | None:
     """Parse a range and use zero only when no tolerance was supplied."""
-    value_text = str(value_text or "").strip()
-    tolerance_text = str(tolerance_text or "").strip()
+    # A comma between digits is a decimal point ("78,9" is 78.9), as drawings
+    # with European decimals write it; "+0.1, -0.1" keeps its separator.
+    value_text = _COMMA_DECIMAL.sub(".", str(value_text or "").strip())
+    tolerance_text = _COMMA_DECIMAL.sub(".", str(tolerance_text or "").strip())
 
     nominal = nominal_value_for_range(value_text)
     parsed_tolerance = parse_tolerance_text(tolerance_text)

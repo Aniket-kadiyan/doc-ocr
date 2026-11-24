@@ -1,4 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  checksheetNumericRange,
+  parseChecksheetReading,
+} from "@/lib/checksheetRange";
+import { findMalformedToleranceAnnotations } from "@/lib/export";
+import { toleranceForExport } from "@/lib/project";
+import { setEuropeanDecimalsEnabled } from "@/lib/scanSettings";
+import { makeAnnotation } from "@/test/annotationFixture";
 import {
   deriveRange,
   singleDeviationRange,
@@ -70,5 +78,35 @@ describe("singleDeviationRange", () => {
     expect(singleDeviationRange("R-5")).toBe("");
     expect(deriveRange("R-5")).toBe("");
     expect(singleDeviationRange("25 +0.1 +0.2")).toBe("");
+  });
+});
+
+describe("European decimals", () => {
+  afterEach(() => setEuropeanDecimalsEnabled(false));
+
+  it("reads comma decimals and writes the tolerance with commas", () => {
+    setEuropeanDecimalsEnabled(true);
+    expect(deriveRange("78,9")).toBe("0");
+    expect(deriveRange("78,9 ±0,1")).toBe("+0,1, -0,1");
+    expect(deriveRange("45,25 +0,1 -0,05")).toBe("+0,1, -0,05");
+    expect(deriveRange("12,5 +0,2/-0,1")).toBe("+0,2, -0,1");
+    expect(toleranceForExport("+0,1", "78,9")).toBe("+0,1, -0");
+    expect(
+      findMalformedToleranceAnnotations([
+        makeAnnotation({ value: "78,9 ±0,1", range: "+0,1, -0,1" }),
+      ])
+    ).toEqual([]);
+  });
+
+  it("checks checksheet readings against comma-decimal limits", () => {
+    setEuropeanDecimalsEnabled(true);
+    const range = checksheetNumericRange("78,9", "+0,1, -0,1");
+    expect(range?.min).toBeCloseTo(78.8);
+    expect(range?.max).toBeCloseTo(79);
+    expect(parseChecksheetReading("78,85")).toBe(78.85);
+  });
+
+  it("leaves comma tolerances unresolved when the setting is off", () => {
+    expect(deriveRange("78,9 ±0,1")).toBe("");
   });
 });

@@ -34,3 +34,7 @@ opencv-contrib-python==4.10.0.84
 # OCR compatibility set validated on the Windows POC.
 paddleocr==3.7.0
 paddlex[ocr-core]==3.7.2
+
+# Runs the sealed callout detector (models/callout_detector.bin).
+onnxruntime==1.32.0
+cryptography==50.0.1

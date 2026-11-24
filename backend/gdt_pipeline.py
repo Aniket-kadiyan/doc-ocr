@@ -59,6 +59,7 @@ import gdt_registry as reg
 from fcf_parse import FeatureControlFrame, OcrFn
 from gdt_config import GdtConfig, get_config
 from gdt_detect import (
+    ADAPTIVE_MIN_PX,
     STATUS_AMBIGUOUS,
     STATUS_CONFIRMED,
     STATUS_UNKNOWN,
@@ -1002,15 +1003,130 @@ def scan_regions(
         read_vertical=True,
         progress_callback=progress_callback,
     )
+    return _frame_scan_regions(result.frames)
+
+
+#: Paper kept around a callout box when its frame is looked for, in box
+#: heights. A detector box holds the frame, or only its tolerance: the symbol
+#: cell is about one frame height before it, and the datums run on after it.
+#: Across, the finder pairs rules no further apart than 0.3 of the window's
+#: short side, so the window is four box heights tall.
+FRAME_BOX_MARGIN_ACROSS = 1.5
+FRAME_BOX_MARGIN_ALONG = 2.0
+
+
+def scan_regions_in_boxes(
+    image: Image.Image,
+    boxes: Sequence[tuple[tuple[float, float, float, float], bool]],
+    *,
+    ocr_fn: OcrFn | None,
+    config: GdtConfig | None = None,
+) -> list[dict[str, Any]]:
+    """``scan_regions``, looking only around callouts already found.
+
+    ``boxes`` are ``((x, y, w, h), vertical)`` in page pixels. Frames are
+    proposed in a small window round each box, looked at turned a quarter
+    when vertical, and the proposals are read once on the page, exactly as
+    ``scan_regions`` reads its tiles' proposals. A frame inside two boxes'
+    windows was read from each and the slightly better read kept, so its
+    datums came and went with the crop (3015-100-2232F "⌖ Ø0.5 A B C" read
+    "⌖ Ø0.5 Ⓣ"). No page-sized threshold or skew estimate runs: over a whole
+    page those were most of a 14 s frame pass.
+    """
+    cfg = config or get_config()
+    if not cfg.enabled or not boxes:
+        return []
+    work = image
+    upscale = 1.0
+    short_edge = min(image.size)
+    if 0 < short_edge < MIN_WORK_SHORT_EDGE_PX:
+        upscale = min(MAX_WORK_UPSCALE, MIN_WORK_SHORT_EDGE_PX / short_edge)
+        if upscale > 1.05:
+            work = image.resize(
+                (round(image.width * upscale), round(image.height * upscale)),
+                Image.LANCZOS,
+            )
+        else:
+            upscale = 1.0
+    reference_edge = min(work.size)
+    upright: list[tuple[tuple[float, float, float, float], bool]] = []
+    turned: list[tuple[tuple[float, float, float, float], bool]] = []
+    for box, vertical in boxes:
+        x, y, w, h = (v * upscale for v in box)
+        across = FRAME_BOX_MARGIN_ACROSS * (w if vertical else h)
+        along = FRAME_BOX_MARGIN_ALONG * (w if vertical else h)
+        mx, my = (across, along) if vertical else (along, across)
+        # Never smaller than a region ``binarize`` thresholds as the page's
+        # tiles are: below that it switches to Otsu over the crop, and frames
+        # came and went with the margin (BS1801025 lost 1 to 3 of 5).
+        mx = max(mx, (ADAPTIVE_MIN_PX - w) / 2.0)
+        my = max(my, (ADAPTIVE_MIN_PX - h) / 2.0)
+        # A window at the page's edge slides back onto the page rather than
+        # being cut: cut, it was too short for the frame it was round.
+        tw = min(int(w + 2 * mx) + 1, work.width)
+        th = min(int(h + 2 * my) + 1, work.height)
+        x0 = min(max(int(x - mx), 0), work.width - tw)
+        y0 = min(max(int(y - my), 0), work.height - th)
+        x1, y1 = x0 + tw, y0 + th
+        inner = (x0 > 0, y0 > 0, x1 < work.width, y1 < work.height)
+        try:
+            binary = fcf_parse.frame_binary(work.crop((x0, y0, x1, y1)))
+            if vertical:
+                for found in fcf_parse.find_frames_in(
+                    _np.rot90(binary, k=-1).copy(), config=cfg, reference_edge=reference_edge
+                ):
+                    upright_box, cut = _tile_proposal(_turn_back(found, th), x0, y0, tw, th, inner)
+                    turned.append((_turn(upright_box, work.height), cut))
+            else:
+                for found in fcf_parse.find_frames_in(binary, config=cfg, reference_edge=reference_edge):
+                    upright.append(_tile_proposal(found, x0, y0, tw, th, inner))
+        except Exception:  # noqa: BLE001 - one unreadable box
+            continue
+
+    def unscale(box: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+        return tuple(float(v) / upscale for v in box)  # type: ignore[return-value]
+
+    frames: list[FeatureControlFrame] = []
+    for page_image, proposals, rotation in (
+        (work, upright, 0),
+        (work.transpose(Image.Transpose.ROTATE_270) if turned else None, turned, -90),
+    ):
+        if not proposals:
+            continue
+        try:
+            read = fcf_parse.parse_boxes(
+                page_image,
+                _whole_proposals(proposals),
+                ocr_fn=ocr_fn,
+                config=cfg,
+                reference_edge=reference_edge,
+            )
+        except Exception:  # noqa: BLE001 - the frame pass is additive
+            continue
+        for frame in read:
+            if rotation:
+                _turn_frame_back(frame, work.height)
+            if upscale != 1.0:
+                frame.bbox = unscale(frame.bbox)
+                for cell in frame.compartments:
+                    cell.bbox = unscale(cell.bbox)
+                if frame.symbol is not None:
+                    frame.symbol.bbox = unscale(frame.symbol.bbox)
+        frames.extend(read)
+    return _frame_scan_regions(fcf_parse.drop_nested_frames(_dedupe_frames(frames, config=cfg)))
+
+
+def _frame_scan_regions(all_frames: Sequence[FeatureControlFrame]) -> list[dict[str, Any]]:
+    """Read frames, as the page scan publishes them."""
     found = [
-        frame for frame in result.frames if _plausible(frame) and not frame.rotation
+        frame for frame in all_frames if _plausible(frame) and not frame.rotation
     ]
     # A horizontal frame turned on its side shows its dividers as rules; what
     # the turned pass makes of one — a sliver between two dividers, inside
     # the frame — is never a second frame.
     found.extend(
         frame
-        for frame in result.frames
+        for frame in all_frames
         if frame.rotation
         and _plausible(frame)
         and not any(_mostly_inside(frame.bbox, other.bbox) for other in found)

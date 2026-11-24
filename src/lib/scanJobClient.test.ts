@@ -192,6 +192,50 @@ describe("scan overlay coordinates", () => {
     expect(submitted.get("slanted")).toBe("true");
   });
 
+  it("hands each new partial result over once while the scan runs", async () => {
+    const region = {
+      candidate_id: "Y0001",
+      text: "1.25",
+      bbox: { x: 347, y: 347, width: 69, height: 35 },
+      confidence: 0.9,
+    };
+    const partial = {
+      coordinate_space: "page",
+      regions: [region],
+      review_candidates: [],
+      candidate_outcomes: [{ ...region, state: "eligible" }],
+    };
+    const running = { ...snapshot({ enabled: false }), status: "running" };
+    const responses = [
+      { ...running, partial_result: null },
+      { ...running, partial_result: partial },
+      { ...running, partial_result: partial },
+      { ...snapshot({ enabled: false }), partial_result: partial },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => responses.shift(),
+      }))
+    );
+    vi.stubGlobal("window", { setTimeout, location: { protocol: "http:" } });
+    const partials: string[][] = [];
+
+    await runScanJob({
+      sourceCanvas: canvas,
+      bbox: { x: 0, y: 0, width: 1263, height: 893 },
+      page: 1,
+      scopeKind: "page",
+      displayScale,
+      onPartialResult: (result) =>
+        partials.push(result.regions.map((r) => r.text)),
+    });
+
+    expect(partials).toEqual([["1.25"]]);
+  });
+
   it("normalizes impossible counts from a completed legacy scan job", async () => {
     vi.stubGlobal(
       "fetch",

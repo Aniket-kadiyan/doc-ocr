@@ -4637,9 +4637,13 @@ class OcrPipeline:
         self,
         image: Image.Image,
         *,
+        boxes: Sequence[tuple[tuple[float, float, float, float], bool]] | None = None,
         progress_callback: Callable[..., None] | None = None,
     ) -> list[dict[str, Any]]:
         """Every feature control frame on the page, as scan regions.
+
+        With ``boxes`` (``((x, y, w, h), vertical)`` callouts a detector
+        already found), frames are looked for only around those.
 
         Fails soft: the frame pass is additive to a scan that already works
         without it, and an operator mid-inspection needs the values the scan
@@ -4685,6 +4689,8 @@ class OcrPipeline:
                 except Exception:  # noqa: BLE001 - one unreadable cell
                     return ("", 0.0)
 
+            if boxes is not None:
+                return gdt_pipeline.scan_regions_in_boxes(image, boxes, ocr_fn=ocr_fn)
             return gdt_pipeline.scan_regions(
                 image,
                 ocr_fn=ocr_fn,

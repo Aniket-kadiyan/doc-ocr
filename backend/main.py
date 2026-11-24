@@ -15,7 +15,7 @@ import os
 import re
 from enum import Enum
 from functools import partial
-from threading import Lock
+from threading import Lock, Thread
 from time import perf_counter
 from typing import Any
 
@@ -52,6 +52,7 @@ from cors_config import install_unrestricted_cors
 from debug_dump import dump_status
 from database import DatabaseManager
 from demo_lock import DemoAccessWindow, DemoLockMiddleware
+import callout_detector
 from gdt_routes import router as gdt_router
 from inference_gate import inference_priority
 from ocr_capacity import build_ocr_capacity_status
@@ -63,6 +64,7 @@ from scan_jobs import ProgressReporter, ScanJobManager
 from source_images import SourceImageError, render_source_page
 from text_layer_scan import scan_result_from_text_layer
 from transport_security import resolve_transport_security
+from yolo_scan import scan_with_detector
 
 # Draw config from the project's root .env.local / .env (same file the frontend
 # uses). Done before reading any OCR_* setting below.
@@ -345,6 +347,10 @@ def startup() -> None:
             },
         )
     initialize_checksheet_storage()
+    if callout_detector.available():
+        # Unsealing the model and building its session costs the first scan
+        # about half a second; pay it before anyone is waiting.
+        Thread(target=callout_detector.warm, name="callout-detector-warm", daemon=True).start()
     pipeline = get_pipeline()
     manager = _get_scan_job_manager()
     capacity = build_ocr_capacity_status(
@@ -936,6 +942,81 @@ async def create_scan_job(
                     operation_label="PDF text-layer fallback",
                 )
 
+        if callout_detector.available():
+            detail_image = None
+            if (
+                source_pdf_data is not None
+                and pdf_render_scale < callout_detector.TRAINING_DPI / 72.0
+            ):
+                try:
+                    detail_image = callout_detector.render_pdf_page(
+                        source_pdf_data, page - 1
+                    )
+                except Exception as error:  # damaged PDF: detect on the upload
+                    logger.warning(
+                        "Detail render for the callout detector failed",
+                        extra={
+                            "event": "callout_detail_render_failed",
+                            **safe_exception_details(error),
+                        },
+                    )
+
+            # A section is detected on its own render, from the PDF where
+            # there is one so the zoomed strokes are sharp.
+            def render_region(
+                box: tuple[float, float, float, float], zoom: float
+            ) -> Image.Image:
+                x, y, w, h = box
+                if source_pdf_data is not None:
+                    try:
+                        return callout_detector.render_pdf_region(
+                            source_pdf_data,
+                            page - 1,
+                            tuple(v / pdf_render_scale for v in box),
+                            pdf_render_scale * zoom,
+                        )
+                    except Exception as error:  # damaged PDF: zoom the upload
+                        logger.warning(
+                            "Section render for the callout detector failed",
+                            extra={
+                                "event": "callout_section_render_failed",
+                                **safe_exception_details(error),
+                            },
+                        )
+                crop = image.crop((round(x), round(y), round(x + w), round(y + h)))
+                return crop.resize(
+                    (max(round(crop.width * zoom), 1), max(round(crop.height * zoom), 1)),
+                    Image.LANCZOS,
+                )
+
+            # Values are published batch by batch; each partial goes through
+            # the same serialization as the final result.
+            def report_with_partials(**progress: Any) -> None:
+                partial = progress.pop("partial_result", None)
+                if partial is not None:
+                    progress["partial_result"] = _serialize_segment_result(partial)
+                report_progress(**progress)
+
+            # Built while the detector runs: neither needs the other, and the
+            # first balloons wait on both.
+            def build_layout() -> Any:
+                return page_layout_cache.get_or_create(
+                    fingerprint,
+                    lambda: analyze_page_layout(image),
+                )[0]
+
+            seg = scan_with_detector(
+                get_pipeline(),
+                image,
+                layout=build_layout,
+                scope_bbox=scope_bbox if scope_kind == "section" else None,
+                existing_value_boxes=saved_value_boxes,
+                read_frames=gdt,
+                progress_callback=report_with_partials,
+                detail_image=detail_image,
+                render_region=render_region,
+            )
+            return _serialize_segment_result(seg)
         report_progress(
             stage="layout",
             message="Analysing page tables and processing panels",
@@ -966,6 +1047,10 @@ async def create_scan_job(
             overlay=initial_overlay,
         )
 
+        logger.warning(
+            "Callout detector unavailable; scanning with the classic route",
+            extra={"event": "callout_detector_unavailable"},
+        )
         pipeline = get_pipeline()
         seg = pipeline.segment_page(
             image,

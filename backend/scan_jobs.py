@@ -3,7 +3,8 @@
 The OCR service is deployed as one local process, so Milestone 1 deliberately
 keeps job state in memory.  The public API is independent of OCR internals: a
 caller submits a function that receives a progress reporter and returns the
-complete scan result.  Nothing exposes partial candidates.
+complete scan result.  A scan may also publish ``partial_result`` while it
+runs: everything read so far, which the client commits as it arrives.
 """
 
 from __future__ import annotations
@@ -87,6 +88,7 @@ class _ScanJob:
     candidate_count: int = 0
     operation_label: str = ""
     overlay: dict[str, Any] | None = None
+    partial_result: dict[str, Any] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     result: dict[str, Any] | None = None
     error: str | None = None
@@ -477,6 +479,7 @@ class ScanJobManager:
             candidate_count: int = 0,
             operation_label: str = "",
             overlay: dict[str, Any] | None = None,
+            partial_result: dict[str, Any] | None = None,
         ) -> None:
             nonlocal last_logged_stage
             self._raise_if_cancelled(job_id)
@@ -502,6 +505,8 @@ class ScanJobManager:
             # The frontend clears it only after success or explicit dismissal.
             if overlay is not None:
                 changes["overlay"] = deepcopy(overlay)
+            if partial_result is not None:
+                changes["partial_result"] = deepcopy(partial_result)
             self._update(job_id, **changes)
             report = run_report.current_run()
             if report is not None:
@@ -904,6 +909,7 @@ class ScanJobManager:
             "candidate_count": job.candidate_count,
             "operation_label": job.operation_label,
             "overlay": deepcopy(job.overlay),
+            "partial_result": deepcopy(job.partial_result),
             "metadata": deepcopy(job.metadata),
             "error": job.error,
             "created_at": job.created_at,

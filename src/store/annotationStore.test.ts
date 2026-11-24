@@ -82,6 +82,27 @@ describe("annotationStore numbering", () => {
     ]);
   });
 
+  it("keeps notes last when a later scan adds dimensions or a note is moved", () => {
+    useAnnotationStore.getState().setAnnotations([
+      makeAnnotation({ id: "dim", number: 1 }),
+      makeAnnotation({ id: "note", number: 2, type: "Note" }),
+    ]);
+    useAnnotationStore
+      .getState()
+      .addAnnotations([makeAnnotation({ id: "later-dim", number: 0 })]);
+    useAnnotationStore.getState().moveAnnotationToNumber("note", 1);
+
+    expect(
+      useAnnotationStore
+        .getState()
+        .annotations.map(({ id, number }) => ({ id, number }))
+    ).toEqual([
+      { id: "dim", number: 1 },
+      { id: "note", number: 3 },
+      { id: "later-dim", number: 2 },
+    ]);
+  });
+
   it("moves a balloon to a new number in one state update", () => {
     useAnnotationStore.getState().setAnnotations([
       makeAnnotation({ id: "a", number: 1 }),
