@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -103,7 +103,8 @@ def create_user(
     try:
         session.flush()
     except IntegrityError as error:
-        raise DuplicateUserError("A user with that username already exists") from error
+        raise DuplicateUserError(
+            "A user with that username already exists") from error
     return user_record(user)
 
 
@@ -167,7 +168,8 @@ def update_user_profile(
     try:
         session.flush()
     except IntegrityError as error:
-        raise DuplicateUserError("A user with that username already exists") from error
+        raise DuplicateUserError(
+            "A user with that username already exists") from error
     return user_record(user)
 
 
@@ -184,7 +186,7 @@ def set_user_active(
             select(func.count(User.id))
             .select_from(User)
             .join(User.roles)
-            .where(User.is_active.is_(True), Role.name == "admin")
+            .where(User.is_active == true(), Role.name == "admin")
         ) or 0
         if active_admin_count <= 1:
             raise LastAdministratorError(
@@ -219,7 +221,7 @@ def set_user_administrator(
             select(func.count(User.id))
             .select_from(User)
             .join(User.roles)
-            .where(User.is_active.is_(True), Role.name == "admin")
+            .where(User.is_active == true(), Role.name == "admin")
         ) or 0
         if active_admin_count <= 1:
             raise LastAdministratorError(
@@ -259,7 +261,7 @@ def set_user_access_by_id(
             select(func.count(User.id))
             .select_from(User)
             .join(User.roles)
-            .where(User.is_active.is_(True), Role.name == "admin")
+            .where(User.is_active == true(), Role.name == "admin")
         ) or 0
         if active_admin_count <= 1:
             raise LastAdministratorError(
@@ -315,7 +317,8 @@ def set_user_password_by_id(
 
 
 def delete_expired_sessions(session: Session, *, before: datetime) -> int:
-    result = session.execute(delete(AuthSession).where(AuthSession.expires_at < before))
+    result = session.execute(delete(AuthSession).where(
+        AuthSession.expires_at < before))
     return int(result.rowcount or 0)
 
 

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import unittest
 from datetime import timedelta
+from unittest.mock import patch
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.dialects import mssql
 
 from auth_models import AuthSession, Base, User, utc_now
 from auth_repository import (
@@ -50,9 +52,12 @@ class AuthenticationRepositoryTests(unittest.TestCase):
         self._create_admin()
         with self.database.session() as session:
             user = get_user(session, "ADMIN")
-            self.assertEqual({role.name for role in user.roles}, {"admin", "user"})
-            self.assertTrue(verify_password("admin secure password 2026", user.password_hash))
-            self.assertNotEqual(user.password_hash, "admin secure password 2026")
+            self.assertEqual({role.name for role in user.roles}, {
+                             "admin", "user"})
+            self.assertTrue(verify_password(
+                "admin secure password 2026", user.password_hash))
+            self.assertNotEqual(user.password_hash,
+                                "admin secure password 2026")
 
     def test_duplicate_username_is_case_insensitive(self) -> None:
         self._create_admin("Quality.Admin")
@@ -133,7 +138,8 @@ class AuthenticationRepositoryTests(unittest.TestCase):
                 expires_at=utc_now() + timedelta(hours=1),
             ))
         with self.database.session() as session:
-            record = set_user_active(session, username="admin.one", active=False)
+            record = set_user_active(
+                session, username="admin.one", active=False)
             self.assertFalse(record.is_active)
         with self.database.session() as session:
             stored_session = session.scalar(select(AuthSession))
@@ -203,7 +209,8 @@ class AuthenticationRepositoryTests(unittest.TestCase):
             self.assertEqual(record.id, user_id)
         with self.database.session() as session:
             user = session.get(User, user_id)
-            self.assertTrue(verify_password("new password", user.password_hash))
+            self.assertTrue(verify_password(
+                "new password", user.password_hash))
 
     def test_access_and_administrator_role_can_be_changed_by_stable_id(self) -> None:
         self._create_admin("primary.admin")
@@ -254,6 +261,27 @@ class AuthenticationRepositoryTests(unittest.TestCase):
                     active=False,
                     administrator=True,
                 )
+
+    def test_last_admin_guards_compile_to_mssql_bit_equality(self) -> None:
+        admin_id = self._create_admin()
+        operations = (
+            (set_user_active, {"username": "admin", "active": False}),
+            (set_user_administrator, {
+             "username": "admin", "administrator": False}),
+            (set_user_access_by_id, {
+                "user_id": admin_id, "active": True, "administrator": False,
+            }),
+        )
+        for operation, kwargs in operations:
+            with self.subTest(operation=operation.__name__), self.database.session() as session:
+                with patch.object(session, "scalar", wraps=session.scalar) as scalar:
+                    with self.assertRaises(LastAdministratorError):
+                        operation(session, **kwargs)
+                statement = scalar.call_args.args[0]
+                sql = str(statement.compile(
+                    dialect=mssql.dialect(), compile_kwargs={"literal_binds": True},
+                ))
+                self.assertIn("qtracx_users.is_active = 1", sql)
 
     def test_users_are_listed_without_password_data(self) -> None:
         self._create_admin("z.admin")
