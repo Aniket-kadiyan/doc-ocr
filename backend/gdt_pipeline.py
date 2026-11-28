@@ -1359,6 +1359,9 @@ ADJACENT_TEXT_GAP_FRAMES = 1.0
 #: A "frame" this nearly inside one line of text is the closed counter of a
 #: letter, not a frame drawn around text.
 GLYPH_FRAME_INSIDE_SHARE = 0.95
+#: A letter's counter is a small part of its line. A "line" the frame fills
+#: this much of is the frame itself, boxed with a little padding.
+GLYPH_FRAME_MAX_LINE_AREA = 0.5
 
 
 def drop_frames_inside_text(
@@ -1391,6 +1394,8 @@ def drop_frames_inside_text(
         )
         inside_taller_line = any(
             float(t["height"]) > fh
+            and fw * fh
+            < GLYPH_FRAME_MAX_LINE_AREA * float(t["width"]) * float(t["height"])
             and _mostly_inside(
                 frame_xywh,
                 (float(t["x"]), float(t["y"]), float(t["width"]), float(t["height"])),

@@ -58,7 +58,7 @@ def _safe_job_details(metadata: dict[str, Any]) -> dict[str, Any]:
     allowed = (
         "scope_kind", "page", "scope_pixel_area",
         "existing_value_box_count", "native_pdf_supplied",
-        "pdf_text_layer_requested", "gdt",
+        "pdf_text_layer_requested", "gdt", "european_decimals",
     )
     return {key: metadata[key] for key in allowed if key in metadata}
 
@@ -365,6 +365,10 @@ class ScanJobManager:
         if "gdt" in metadata:
             details["gdt_frames"] = (
                 "read" if metadata["gdt"] else "skipped"
+            )
+        if "european_decimals" in metadata:
+            details["european_decimals"] = (
+                "on" if metadata["european_decimals"] else "off"
             )
         if "pdf_text_layer_requested" in metadata:
             details["pdf_text_layer"] = (

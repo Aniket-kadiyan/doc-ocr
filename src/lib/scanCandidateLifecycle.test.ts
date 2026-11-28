@@ -31,6 +31,11 @@ const candidate = (
 });
 
 describe("durable scan candidate lifecycle", () => {
+  it("restores an ignored candidate with no saved state into review", () => {
+    const ignored = { ...candidate("old", 10, "ignored"), restoreState: undefined };
+    expect(restoreScanCandidate([ignored], "old")[0].state).toBe("review");
+  });
+
   it("merges a rescan into the existing record with an audit count", () => {
     const result = mergeScanCandidates({
       existing: [candidate("first", 10, "review")],

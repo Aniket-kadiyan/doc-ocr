@@ -820,6 +820,7 @@ async def create_scan_job(
     scope_width: float = Form(...),
     scope_height: float = Form(...),
     existing_value_boxes: str = Form("[]"),
+    hidden_value_boxes: str = Form("[]"),
     gdt: bool = Form(
         True,
         description="Read feature control frames during this scan",
@@ -827,6 +828,10 @@ async def create_scan_job(
     slanted: bool = Form(
         True,
         description="Read dimensions drawn along angled leaders",
+    ),
+    european_decimals: bool = Form(
+        False,
+        description='Read a comma between digits as the decimal point ("23,50")',
     ),
     debug_dump: bool = Query(
         False,
@@ -855,6 +860,7 @@ async def create_scan_job(
     if source_pdf_data is not None and not 0.1 <= pdf_render_scale <= 20:
         raise HTTPException(status_code=422, detail="pdf_render_scale is out of range")
     saved_value_boxes = _parse_existing_value_boxes(existing_value_boxes)
+    hidden_boxes = _parse_existing_value_boxes(hidden_value_boxes)
 
     truthy = {"1", "true", "yes", "on"}
     req_dump = debug_dump or (x_debug_dump or "").strip().lower() in truthy
@@ -898,12 +904,40 @@ async def create_scan_job(
             try:
                 from pdf_text_layer import text_layer_regions
 
+                # The native values first, without the Paddle passes (GD&T
+                # frames, drawn marks), so balloons appear in about a second.
+                # Those passes only take over a balloon (a frame absorbs its
+                # tolerance) or promote a number left in review, so the full
+                # read never contradicts what was published here.
                 text_result = text_layer_regions(
                     source_pdf_data,
                     page - 1,
                     dpi=72.0 * pdf_render_scale,
-                    read_frames=gdt,
+                    read_frames=False,
+                    read_marks=False,
                 )
+                if text_result.get("usable"):
+                    report_progress(
+                        stage="text-layer",
+                        message="Reading GD&T frames and drawn marks",
+                        percent=50,
+                        completed=0,
+                        total=1,
+                        operation_label="PDF text-layer refinement",
+                        partial_result=_serialize_segment_result(
+                            scan_result_from_text_layer(
+                                text_result,
+                                scope_kind=scope_kind,
+                                scope=scope_bbox,
+                            )
+                        ),
+                    )
+                    text_result = text_layer_regions(
+                        source_pdf_data,
+                        page - 1,
+                        dpi=72.0 * pdf_render_scale,
+                        read_frames=gdt,
+                    )
             except Exception as error:  # damaged PDF falls back to page OCR
                 logger.warning(
                     "PDF text-layer primary pass failed; falling back to OCR",
@@ -1011,7 +1045,9 @@ async def create_scan_job(
                 layout=build_layout,
                 scope_bbox=scope_bbox if scope_kind == "section" else None,
                 existing_value_boxes=saved_value_boxes,
+                hidden_value_boxes=hidden_boxes,
                 read_frames=gdt,
+                european_decimals=european_decimals,
                 progress_callback=report_with_partials,
                 detail_image=detail_image,
                 render_region=render_region,
@@ -1079,6 +1115,7 @@ async def create_scan_job(
             "scope_kind": scope_kind,
             "gdt": gdt,
             "slanted": slanted,
+            "european_decimals": european_decimals,
             "page": page,
             "scope_bbox": scope_bbox,
             # Liveness thresholds scale with the actual selected drawing area.
@@ -1295,24 +1332,51 @@ async def read_title_fields(
         "",
         description="Comma-separated title-block labels, e.g. 'DWG,REV'",
     ),
+    source_pdf: UploadFile | None = File(None),
+    page: int = Form(1, ge=1),
+    pdf_render_scale: float = Form(1.5),
 ) -> dict[str, Any]:
     """
     Read the title block of a WHOLE sheet for the configured keywords.
 
     Separate from /ocr/segment because the title block's position does not
-    depend on whatever rectangle the user drew for Auto-Segment.
+    depend on whatever rectangle the user drew for Auto-Segment. With the
+    source PDF, a page with a text layer is read from it (milliseconds,
+    exact); only a scanned page is OCR'd.
     """
     wanted = [k.strip() for k in keywords.split(",") if k.strip()]
     if not wanted:
         return {"fields": []}
 
-    raw = await file.read()
-    image = Image.open(io.BytesIO(raw)).convert("RGB")
-    fields = await run_in_threadpool(
-        get_pipeline().title_fields,
-        image,
-        wanted,
-    )
+    fields = None
+    pdf_data = await source_pdf.read() if source_pdf is not None else b""
+    if pdf_data and 0.1 <= pdf_render_scale <= 20:
+        from pdf_text_layer import native_title_fields
+
+        try:
+            fields = await run_in_threadpool(
+                native_title_fields,
+                pdf_data,
+                page - 1,
+                wanted,
+                dpi=72.0 * pdf_render_scale,
+            )
+        except Exception as error:  # damaged PDF: OCR the rendered page
+            logger.warning(
+                "Text-layer title fields failed; falling back to OCR",
+                extra={
+                    "event": "title_fields_text_layer_failed",
+                    **safe_exception_details(error),
+                },
+            )
+    if fields is None:
+        raw = await file.read()
+        image = Image.open(io.BytesIO(raw)).convert("RGB")
+        fields = await run_in_threadpool(
+            get_pipeline().title_fields,
+            image,
+            wanted,
+        )
 
     return {
         "fields": [

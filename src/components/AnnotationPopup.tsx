@@ -6,7 +6,7 @@ import { useAnnotationStore } from "@/store/annotationStore";
 import { classifyDimension } from "@/lib/dimensionClassifier";
 import { ruleForValue, typeForVerdict } from "@/lib/labelRules";
 import type { Annotation } from "@/types/annotation";
-import { SPECIAL_SYMBOLS, deriveRange } from "@/lib/valueFields";
+import { SPECIAL_SYMBOLS, deriveRange, pointDecimals } from "@/lib/valueFields";
 
 /** Confirm the OCR read before the value receives its balloon number. Optional
  * inspection metadata is deliberately edited later from the sidebar item. */
@@ -34,7 +34,7 @@ export function AnnotationPopup({
 
   useEffect(() => {
     if (!pending) return;
-    const text = pending.ocrResult.text;
+    const text = pointDecimals(pending.ocrResult.text);
     setValue(text);
     setRange(deriveRange(text));
   }, [pending]);

@@ -1096,6 +1096,75 @@ def aligned_text_tables(runs: list[TextRun]) -> list[dict[str, float]]:
     return tables
 
 
+def _title_line_boxes(runs: list[TextRun]) -> list[dict[str, Any]]:
+    """
+    Horizontal runs merged into the line boxes the title-field matcher expects.
+
+    The text layer splits a label into words ("Drawing" "nr.:") where the OCR
+    detector returned one box per line, and the matcher pairs whole labels
+    with their values. Words merge while they share a line and sit within
+    about a character height of each other; a wider gap is the next cell.
+    """
+    level = sorted(
+        (run for run in runs if abs(run.angle) < 1.0 and run.text.strip()),
+        # Left to right: a merge only ever extends a line rightward, so a word
+        # seen before its left neighbour ("nr.:" ahead of "Drawing") would
+        # never join it.
+        key=lambda run: (run.x, run.y),
+    )
+    lines: list[dict[str, Any]] = []
+    for run in level:
+        for line in lines:
+            top = max(line["y"], run.y)
+            bottom = min(line["y"] + line["h"], run.y + run.height)
+            shorter = max(min(line["h"], run.height), 1.0)
+            taller = max(line["h"], run.height)
+            gap = run.x - (line["x"] + line["w"])
+            if (bottom - top) / shorter >= 0.5 and -0.2 * taller <= gap <= 0.8 * taller:
+                right = max(line["x"] + line["w"], run.x + run.width)
+                bottom = max(line["y"] + line["h"], run.y + run.height)
+                line["text"] += " " + run.text.strip()
+                line["y"] = min(line["y"], run.y)
+                line["w"] = right - line["x"]
+                line["h"] = bottom - line["y"]
+                break
+        else:
+            lines.append(
+                {
+                    "text": run.text.strip(),
+                    "x": run.x,
+                    "y": run.y,
+                    "w": run.width,
+                    "h": run.height,
+                    "conf": 1.0,
+                }
+            )
+    return lines
+
+
+def native_title_fields(
+    pdf: Any,
+    page_index: int,
+    keywords: list[str],
+    *,
+    dpi: float = 250.0,
+) -> list[dict[str, Any]] | None:
+    """
+    Read the configured title-block fields from the page's text layer, or
+    None when the page has no usable text layer and must be OCR'd.
+
+    The OCR route read the sheet corner twice over for 23-54 s and on vector
+    sheets still misread it ("REVISIONS" split into REV "ISIONS"); the text
+    is already here, exact, in milliseconds.
+    """
+    from title_fields import extract_title_fields
+
+    runs, _size, fonts = page_text_runs(pdf, page_index, dpi=dpi)
+    if not has_usable_text_layer(runs, fonts, page_raster_coverage(pdf, page_index)):
+        return None
+    return extract_title_fields(_title_line_boxes(runs), keywords)
+
+
 def text_layer_regions(
     pdf: Any,
     page_index: int = 0,
@@ -1103,6 +1172,7 @@ def text_layer_regions(
     dpi: float = 250.0,
     recover_symbols: bool = True,
     read_frames: bool = True,
+    read_marks: bool = True,
 ) -> dict[str, Any]:
     """
     Read one page's callouts from its text layer.
@@ -1111,6 +1181,10 @@ def text_layer_regions(
     and balloons them without knowing which route produced them. ``usable``
     is False when the page carries no text worth trusting, which is the
     signal to fall back to a scan.
+
+    ``read_frames`` and ``read_marks`` (OCR of a bare number's drawn ×, ° or
+    Ø) are the Paddle passes, seconds each; without them the read takes
+    about a second and only leaves those numbers in review.
     """
     from dimension_compose import compose_engineering_dimension
     from feature_classifier import classify_feature
@@ -1294,7 +1368,7 @@ def text_layer_regions(
                 # Ø as geometry. A sheet that writes Ø as text has not, so a
                 # number on an arrowed dimension line is a plain linear value.
                 review = False
-            if review and not held_back and recover_symbols:
+            if review and not held_back and recover_symbols and read_marks:
                 # A number with no mark has probably lost one the drawing drew
                 # instead of writing: "1 × 45°" reaches the text layer as "1" and
                 # "45" with nothing between them. Reading that ink recovers the
@@ -1512,12 +1586,19 @@ def _reconcile_native_tolerance(frame: dict[str, Any], runs: list[TextRun]) -> N
         if cell["x"] <= run.x + run.width / 2 <= cell["x"] + cell["width"]
         and cell["y"] <= run.y + run.height / 2 <= cell["y"] + cell["height"]
     ]
-    native = " ".join(run.text for run in sorted(inside, key=lambda r: r.x)).strip()
+    if not inside:
+        return
+    # CAD writes one number as several runs ("Ø" "0.0" "2"): joined with
+    # spaces it parsed as 0 and overwrote a correct OCR read of 0.02.
+    heights = sorted(run.lh for run in inside)
+    native = _join_runs(_reading_order(inside), max(heights[len(heights) // 2], 1.0)).strip()
     value = fcf_parse.parse_tolerance_compartment(native, 1.0)["value"] if native else None
+    digits = re.search(r"\d*\.?\d+", native)
     tolerance = parsed.get("tolerance") or {}
-    if value is None:
+    if value is None or digits is None:
         return
     ocr_value = tolerance.get("value")
+    ocr_raw = str(tolerance.get("raw") or "")
     tolerance.update({"value": value, "state": "present", "confidence": 1.0, "raw": native})
     parsed["tolerance"] = tolerance
     frame["tolerance_source"] = "pdf-text-layer"
@@ -1525,9 +1606,16 @@ def _reconcile_native_tolerance(frame: dict[str, Any], runs: list[TextRun]) -> N
         parsed.setdefault("warnings", []).append(
             f"tolerance read by OCR as {ocr_value:g}; the PDF text says {native!r}"
         )
+    # The frame's text takes the PDF's digits too, also where OCR got the
+    # value right but not its spelling ("Ø00.02"): the client lets a frame
+    # take over a tolerance balloon only when its text contains that value.
+    if ocr_raw and ocr_raw in frame["text"]:
+        fixed = re.sub(r"\d*\.?\d+", digits.group(0), ocr_raw, count=1)
+        frame["text"] = frame["text"].replace(ocr_raw, fixed, 1)
+    elif ocr_value is not None and float(ocr_value) != float(value):
         frame["text"] = re.sub(
             rf"(?<![\d.]){re.escape(f'{float(ocr_value):g}')}(?![\d.])",
-            f"{value:g}",
+            digits.group(0),
             frame["text"],
             count=1,
         )

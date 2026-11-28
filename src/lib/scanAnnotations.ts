@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { classifyDimension } from "@/lib/dimensionClassifier";
 import type { SegmentRegion } from "@/lib/paddleOcrClient";
-import { deriveRange } from "@/lib/valueFields";
+import { deriveRange, pointDecimals } from "@/lib/valueFields";
 import type { Annotation, DimensionType } from "@/types/annotation";
 
 /**
@@ -17,7 +17,8 @@ export function annotationsFromRegions(
   createdAt: number = Date.now()
 ): Annotation[] {
   return regions.map((region) => {
-    const value = region.text.trim();
+    // With European decimals on, store "Ø3,86" as "Ø3.86".
+    const value = pointDecimals(region.text.trim());
     // Prefer the backend rule engine, which also sees the detected symbols
     // and geometry; fall back to the local text-only rules.
     const type = ((region.category as DimensionType) ||
