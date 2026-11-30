@@ -8,9 +8,11 @@ import {
   setOcrDebugDumpEnabled,
 } from "@/lib/ocrDebugDump";
 import {
+  isEuropeanDecimalsEnabled,
   isGdtScanEnabled,
   isSlantedScanEnabled,
   SCAN_SETTINGS_EVENT,
+  setEuropeanDecimalsEnabled,
   setGdtScanEnabled,
   setSlantedScanEnabled,
 } from "@/lib/scanSettings";
@@ -32,12 +34,14 @@ export function WorkspaceSettingsPanel({
 }: WorkspaceSettingsPanelProps) {
   const [readGdt, setReadGdt] = useState(true);
   const [readSlanted, setReadSlanted] = useState(true);
+  const [europeanDecimals, setEuropeanDecimals] = useState(false);
   const [debugDump, setDebugDump] = useState(false);
 
   useEffect(() => {
     const syncScanSettings = () => {
       setReadGdt(isGdtScanEnabled());
       setReadSlanted(isSlantedScanEnabled());
+      setEuropeanDecimals(isEuropeanDecimalsEnabled());
     };
 
     const syncDebugSetting = () => {
@@ -73,6 +77,7 @@ export function WorkspaceSettingsPanel({
 
     setReadGdt(isGdtScanEnabled());
     setReadSlanted(isSlantedScanEnabled());
+    setEuropeanDecimals(isEuropeanDecimalsEnabled());
     setDebugDump(readOcrDebugDumpToggles().enabled);
   }, [open]);
 
@@ -95,8 +100,10 @@ export function WorkspaceSettingsPanel({
   const handleReset = () => {
     setGdtScanEnabled(true);
     setSlantedScanEnabled(true);
+    setEuropeanDecimalsEnabled(false);
     setReadGdt(true);
     setReadSlanted(true);
+    setEuropeanDecimals(false);
   };
 
   return (
@@ -192,6 +199,30 @@ export function WorkspaceSettingsPanel({
                   <span className="mt-0.5 block text-xs leading-relaxed text-slate-500">
                     Analyse rotated neighbourhoods for dimensions drawn along
                     angled leaders.
+                  </span>
+                </span>
+              </label>
+
+              <label className="mt-4 flex cursor-pointer items-start gap-3">
+                <input
+                  type="checkbox"
+                  checked={europeanDecimals}
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setEuropeanDecimals(checked);
+                    setEuropeanDecimalsEnabled(checked);
+                  }}
+                  className="mt-0.5 h-4 w-4 accent-blue-600"
+                />
+
+                <span>
+                  <span className="block text-sm font-medium text-slate-800">
+                    European decimals (78,9)
+                  </span>
+
+                  <span className="mt-0.5 block text-xs leading-relaxed text-slate-500">
+                    A comma between digits is the decimal point: values stay
+                    as written and tolerances read and show with commas.
                   </span>
                 </span>
               </label>

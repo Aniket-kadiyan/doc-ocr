@@ -500,6 +500,42 @@ def test_an_upright_frame_is_not_read_again_on_its_side():
     assert all("oriented_box" not in r for r in regions)
 
 
+def _counting_ocr():
+    calls = []
+
+    def ocr(image):
+        calls.append(image.size)
+        return ("0.5", 0.9)
+
+    return ocr, calls
+
+
+def test_frames_around_callout_boxes_are_the_page_scans_frames_read_once():
+    """A frame inside two callouts' windows was read from each crop and the
+    better read kept; its datums came and went with the crop."""
+    scene = syn.build("frames")
+    page_ocr, page_calls = _counting_ocr()
+    page = pipeline.scan_regions(scene.image, ocr_fn=page_ocr)
+    # The whole frame, and its tolerance alone, as the detector boxes both.
+    boxes = []
+    for x, y, w, h in (t.bbox for t in scene.frames):
+        boxes += [((x, y, w, h), False), ((x + w / 3, y, w / 3, h), False)]
+    box_ocr, box_calls = _counting_ocr()
+    found = pipeline.scan_regions_in_boxes(scene.image, boxes, ocr_fn=box_ocr)
+    assert sorted(r["text"] for r in found) == sorted(r["text"] for r in page)
+    assert len(box_calls) <= len(page_calls)
+
+
+def test_frames_around_vertical_callout_boxes_are_read_on_their_side():
+    scene = syn.build("frames")
+    page = scene.image.transpose(Image.Transpose.ROTATE_90)
+    height = scene.image.width
+    boxes = [(((y, height - (x + w), h, w)), True) for x, y, w, h in (t.bbox for t in scene.frames)]
+    found = pipeline.scan_regions_in_boxes(page, boxes, ocr_fn=lambda image: ("0.5", 0.9))
+    assert len(found) == len(scene.frames)
+    assert all(r["orientation"] == "vertical" for r in found)
+
+
 def test_a_composite_frame_is_one_scan_region():
     scene = syn.build("composite_frame")
     regions = pipeline.scan_regions(scene.image, ocr_fn=lambda image: ("0.5", 0.9))

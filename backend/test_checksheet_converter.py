@@ -86,6 +86,12 @@ def test_default_zero_and_supported_tolerances() -> None:
 
 
 
+def test_comma_decimals_parse_as_decimal_points() -> None:
+    assert parse_range("78,9", "") == {"min": 78.9, "max": 78.9}
+    assert parse_range("78,9", "+0,1, -0,2") == {"min": 78.7, "max": 79}
+    assert parse_range("78,9±0,1", "") == {"min": 78.8, "max": 79}
+
+
 def test_angle_ranges_preserve_valid_dms_and_fallback_safely() -> None:
     assert parse_range("90°", "") == {"min": 90, "max": 90}
     assert parse_range("45.5°", "") == {"min": 45.5, "max": 45.5}

@@ -38,6 +38,7 @@ backend/.venv
 backend/debug_output/
 backend/data
 backend/logs/
+/backend/models/callout_detector.bin
 
 # optional release-only prerequisite bundle
 /installer/prerequisites/*.exe

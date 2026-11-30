@@ -1,0 +1,351 @@
+"""The trained callout detector: one YOLO-OBB pass over a whole page.
+
+The model ships inside the application as ``models/callout_detector.bin``, an
+AES-GCM sealed ONNX graph, so the release carries no ``.pt`` or ``.onnx`` file
+that standard tooling opens. It is unsealed in memory and handed to
+onnxruntime as bytes; nothing decrypted touches the disk. This deters lifting
+the weights out of an installed copy. It is not DRM: the key is in this file.
+
+``scripts/pack_callout_detector.py`` builds the sealed file from a trained
+``best.onnx``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import Image
+
+MODEL_PATH = Path(__file__).resolve().parent / "models" / "callout_detector.bin"
+CLASS_NAMES = ("dimension", "gdt", "note")
+INPUT_SIZE = 1280
+# The training pages were rendered at 150 dpi. Thin strokes the model relies
+# on blur away at the client's 108 dpi page: crankcase.pdf lost 12 of 43 boxes.
+TRAINING_DPI = 150.0
+# Ultralytics 8.4 predict defaults; detections match it box for box.
+CONF_THRESHOLD = 0.25
+IOU_THRESHOLD = 0.5
+MAX_DETECTIONS = 300
+
+_MAGIC = b"QTXD1"
+_NONCE_BYTES = 12
+_KEY_PARTS = (b"qtracx", b"callout", b"obb", b"8e1f4c")
+
+
+def model_key() -> bytes:
+    """The 256-bit sealing key shared with the packing script."""
+
+    return hashlib.sha256(b"/".join(_KEY_PARTS)).digest()
+
+
+def seal(model: bytes) -> bytes:
+    """Encrypt a serialized ONNX graph into the shipped file format."""
+
+    import os
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce = os.urandom(_NONCE_BYTES)
+    return _MAGIC + nonce + AESGCM(model_key()).encrypt(nonce, model, _MAGIC)
+
+
+def unseal(blob: bytes) -> bytes:
+    """Decrypt the shipped file back to ONNX bytes, in memory."""
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if not blob.startswith(_MAGIC):
+        raise ValueError("Not a sealed callout detector")
+    body = blob[len(_MAGIC):]
+    nonce, sealed = body[:_NONCE_BYTES], body[_NONCE_BYTES:]
+    return AESGCM(model_key()).decrypt(nonce, sealed, _MAGIC)
+
+
+@dataclass(frozen=True)
+class Detection:
+    """One oriented callout box in page pixels."""
+
+    class_name: str
+    score: float
+    cx: float
+    cy: float
+    width: float  # along the text line, always >= height
+    height: float
+    angle: float  # degrees of the long side, in (-90, 90]
+
+    def corners(self) -> list[tuple[float, float]]:
+        """Top-left, top-right, bottom-right, bottom-left along the long side."""
+
+        theta = math.radians(self.angle)
+        ux, uy = math.cos(theta), math.sin(theta)
+        vx, vy = -uy, ux
+        hw, hh = self.width / 2.0, self.height / 2.0
+        return [
+            (self.cx + sx * hw * ux + sy * hh * vx, self.cy + sx * hw * uy + sy * hh * vy)
+            for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+        ]
+
+    def bbox(self) -> dict[str, float]:
+        xs, ys = zip(*self.corners())
+        return {
+            "x": round(min(xs), 1),
+            "y": round(min(ys), 1),
+            "width": round(max(xs) - min(xs), 1),
+            "height": round(max(ys) - min(ys), 1),
+        }
+
+    def scaled(self, factor: float) -> "Detection":
+        """The same box in an image ``factor`` times the size."""
+
+        return Detection(
+            class_name=self.class_name,
+            score=self.score,
+            cx=self.cx * factor,
+            cy=self.cy * factor,
+            width=self.width * factor,
+            height=self.height * factor,
+            angle=self.angle,
+        )
+
+    @property
+    def upright(self) -> bool:
+        return abs(self.angle) < 2.0
+
+    def oriented_box(self) -> dict[str, float]:
+        (tlx, tly), *_ = self.corners()
+        return {
+            "x": round(tlx, 1),
+            "y": round(tly, 1),
+            "width": round(self.width, 1),
+            "height": round(self.height, 1),
+            "rotation": round(self.angle, 1),
+        }
+
+
+_session: Any | None = None
+_session_lock = threading.Lock()
+
+
+def available() -> bool:
+    """Whether this install carries the detector and its runtime."""
+
+    if not MODEL_PATH.is_file():
+        return False
+    try:
+        import onnxruntime  # noqa: F401
+    except (ImportError, OSError):
+        return False
+    return True
+
+
+def ready() -> bool:
+    """Report whether a model session loaded without probing the runtime."""
+    return _session is not None
+
+
+def warm() -> None:
+    """Load the model now rather than on the first scan."""
+
+    _get_session()
+
+
+def _get_session() -> Any:
+    global _session
+    with _session_lock:
+        if _session is None:
+            import onnxruntime as ort
+
+            options = ort.SessionOptions()
+            options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            _session = ort.InferenceSession(
+                unseal(MODEL_PATH.read_bytes()),
+                sess_options=options,
+                providers=["CPUExecutionProvider"],
+            )
+        return _session
+
+
+def letterbox(rgb: np.ndarray, size: int = INPUT_SIZE) -> tuple[np.ndarray, float, float, float]:
+    """Ultralytics' letterbox: scale to fit, centre on grey 114 padding."""
+
+    height, width = rgb.shape[:2]
+    gain = min(size / height, size / width)
+    new_w, new_h = round(width * gain), round(height * gain)
+    pad_x, pad_y = (size - new_w) / 2.0, (size - new_h) / 2.0
+    resized = cv2.resize(rgb, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+    top, left = round(pad_y - 0.1), round(pad_x - 0.1)
+    boxed = cv2.copyMakeBorder(
+        resized,
+        top,
+        size - new_h - top,
+        left,
+        size - new_w - left,
+        cv2.BORDER_CONSTANT,
+        value=(114, 114, 114),
+    )
+    return boxed, gain, float(left), float(top)
+
+
+def _covariance(xywh: np.ndarray, angle: np.ndarray) -> tuple[np.ndarray, ...]:
+    a, b = xywh[:, 2] ** 2 / 12.0, xywh[:, 3] ** 2 / 12.0
+    cos, sin = np.cos(angle), np.sin(angle)
+    return a * cos**2 + b * sin**2, a * sin**2 + b * cos**2, (a - b) * cos * sin
+
+
+def _probiou_nms(xywh: np.ndarray, angle: np.ndarray, scores: np.ndarray, threshold: float) -> np.ndarray:
+    """Ultralytics' rotated NMS: probabilistic IoU, suppressed by any better box."""
+
+    order = np.argsort(-scores, kind="stable")
+    xywh, angle = xywh[order].astype(np.float64), angle[order].astype(np.float64)
+    eps = 1e-7
+    a, b, c = _covariance(xywh, angle)
+    x, y = xywh[:, 0], xywh[:, 1]
+    a1, a2 = a[:, None], a[None, :]
+    b1, b2 = b[:, None], b[None, :]
+    c1, c2 = c[:, None], c[None, :]
+    dx, dy = x[:, None] - x[None, :], y[:, None] - y[None, :]
+    denom = (a1 + a2) * (b1 + b2) - (c1 + c2) ** 2
+    t1 = ((a1 + a2) * dy**2 + (b1 + b2) * dx**2) / (denom + eps) * 0.25
+    t2 = ((c1 + c2) * (-dx) * dy) / (denom + eps) * 0.5
+    t3 = np.log(
+        denom / (4 * np.sqrt(np.clip(a1 * b1 - c1**2, 0, None) * np.clip(a2 * b2 - c2**2, 0, None)) + eps) + eps
+    ) * 0.5
+    distance = np.clip(t1 + t2 + t3, eps, 100.0)
+    ious = np.triu(1.0 - np.sqrt(1.0 - np.exp(-distance) + eps), k=1)
+    return order[ious.max(axis=0) < threshold]
+
+
+def decode(
+    output: np.ndarray,
+    *,
+    gain: float,
+    pad_x: float,
+    pad_y: float,
+    conf: float = CONF_THRESHOLD,
+    iou: float = IOU_THRESHOLD,
+) -> list[Detection]:
+    """Turn the raw (1, 4 + classes + 1, anchors) head into page detections."""
+
+    rows = output[0].T
+    class_count = len(CLASS_NAMES)
+    scores = rows[:, 4 : 4 + class_count]
+    classes = scores.argmax(axis=1)
+    best = scores.max(axis=1)
+    keep = best > conf
+    rows, classes, best = rows[keep], classes[keep], best[keep]
+
+    regularized = []
+    for row in rows:
+        cx, cy, w, h = (float(v) for v in row[:4])
+        angle = float(row[4 + class_count])
+        if w < h:  # ultralytics regularize_rboxes
+            w, h, angle = h, w, angle + math.pi / 2
+        degrees = math.degrees(angle % math.pi)
+        if degrees > 90.0:
+            degrees -= 180.0
+        regularized.append((cx, cy, w, h, degrees))
+
+    detections: list[Detection] = []
+    for class_index in range(class_count):
+        members = np.flatnonzero(classes == class_index)
+        if not members.size:
+            continue
+        for index in _probiou_nms(rows[members, :4], rows[members, 4 + class_count], best[members], iou):
+            cx, cy, w, h, degrees = regularized[int(members[index])]
+            detections.append(
+                Detection(
+                    class_name=CLASS_NAMES[class_index],
+                    score=float(best[members[index]]),
+                    cx=(cx - pad_x) / gain,
+                    cy=(cy - pad_y) / gain,
+                    width=w / gain,
+                    height=h / gain,
+                    angle=degrees,
+                )
+            )
+    detections.sort(key=lambda d: d.score, reverse=True)
+    return detections[:MAX_DETECTIONS]
+
+
+def detect(image: Image.Image) -> list[Detection]:
+    """Every callout the model finds on one page image."""
+
+    rgb = np.asarray(image.convert("RGB"))
+    boxed, gain, pad_x, pad_y = letterbox(rgb)
+    tensor = boxed.transpose(2, 0, 1)[None].astype(np.float32) / 255.0
+    session = _get_session()
+    (output,) = session.run(None, {session.get_inputs()[0].name: tensor})
+    return decode(output, gain=gain, pad_x=pad_x, pad_y=pad_y)
+
+
+def render_pdf_page(pdf: bytes, page_index: int) -> Image.Image:
+    """One PDF page at the resolution the detector was trained on."""
+
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(pdf)
+    try:
+        return document[page_index].render(scale=TRAINING_DPI / 72.0).to_pil().convert("RGB")
+    finally:
+        document.close()
+
+
+def render_pdf_region(
+    pdf: bytes, page_index: int, box: tuple[float, float, float, float], scale: float
+) -> Image.Image:
+    """``box`` ``(x, y, w, h)`` of a page, in points from its top-left corner
+    as rendered, at ``scale`` pixels per point."""
+
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(pdf)
+    try:
+        page = document[page_index]
+        page_width, page_height = page.get_size()
+        x, y, w, h = box
+        crop = (x, page_height - (y + h), page_width - (x + w), y)
+        return page.render(scale=scale, crop=crop).to_pil().convert("RGB")
+    finally:
+        document.close()
+
+
+def upright_crop(image: Image.Image, detection: Detection) -> Image.Image:
+    """The box's text turned to run left to right (possibly upside down).
+
+    Only the box's own neighbourhood is rotated, never the page. The crop is
+    cut exactly to the box: the batch recogniser has no detector in front of
+    it, and padding shrinks the text in its fixed line height.
+    """
+
+    reach = int(math.ceil(math.hypot(detection.width, detection.height) / 2.0)) + 2
+    # The neighbourhood is cut onto white, so a box at the sheet's edge turns
+    # with paper around it rather than with edge pixels smeared across it.
+    left, top = int(detection.cx) - reach, int(detection.cy) - reach
+    canvas = Image.new("RGB", (2 * reach + 1, 2 * reach + 1), "white")
+    x0, y0 = max(left, 0), max(top, 0)
+    x1 = min(left + 2 * reach + 1, image.width)
+    y1 = min(top + 2 * reach + 1, image.height)
+    canvas.paste(image.convert("RGB").crop((x0, y0, x1, y1)), (x0 - left, y0 - top))
+    patch = np.asarray(canvas)
+    centre = (detection.cx - left, detection.cy - top)
+    matrix = cv2.getRotationMatrix2D(centre, detection.angle, 1.0)
+    turned = cv2.warpAffine(
+        patch,
+        matrix,
+        (patch.shape[1], patch.shape[0]),
+        flags=cv2.INTER_LINEAR,
+        borderValue=(255, 255, 255),
+    )
+    crop = cv2.getRectSubPix(
+        turned,
+        (max(int(round(detection.width)), 1), max(int(round(detection.height)), 1)),
+        centre,
+    )
+    return Image.fromarray(crop)

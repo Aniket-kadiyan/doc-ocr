@@ -3,6 +3,22 @@
  * create-time popup (AnnotationPopup) and the value metadata editor.
  */
 
+import { isEuropeanDecimalsEnabled } from "@/lib/scanSettings";
+
+/** With European decimals on, read "78,9" as "78.9" before parsing numbers. */
+export function pointDecimals(text: string): string {
+  return isEuropeanDecimalsEnabled()
+    ? text.replace(/(?<=\d),(?=\d)/g, ".")
+    : text;
+}
+
+/** With European decimals on, write a parsed "0.1" back as "0,1". */
+export function localDecimals(text: string): string {
+  return isEuropeanDecimalsEnabled()
+    ? text.replace(/(?<=\d)\.(?=\d)/g, ",")
+    : text;
+}
+
 /** Engineering/GD&T symbols often missed by OCR — click to insert into the value. */
 export const SPECIAL_SYMBOLS: { ch: string; title: string }[] = [
   { ch: "Ø", title: "Diameter" },
@@ -147,9 +163,14 @@ export function hasToleranceIntent(value: string): boolean {
  * - complete asymmetric tolerances are copied into the shared field;
  * - a numeric value without an explicit tolerance defaults to zero;
  * - malformed/incomplete tolerance intent stays empty so export validation can
- *   block it rather than silently treating it as zero.
+ *   block it rather than silently treating it as zero;
+ * - with European decimals on, "78,9 ±0,1" reads as 78.9 and gives "+0,1, -0,1".
  */
 export function deriveRange(rawValue: string): string {
+  return localDecimals(deriveDecimalRange(pointDecimals(rawValue)));
+}
+
+function deriveDecimalRange(rawValue: string): string {
   const value = toleranceSpecification(rawValue);
   const idx = value.indexOf("±");
   if (idx !== -1) {

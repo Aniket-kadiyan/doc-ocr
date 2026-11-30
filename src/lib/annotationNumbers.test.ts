@@ -19,6 +19,27 @@ describe("renumberValueAnnotations", () => {
     expect(result.map(({ number }) => number)).toEqual([2, 1, 3]);
   });
 
+  it("numbers notes blocks after every dimension", () => {
+    const result = renumberValueAnnotations([
+      makeAnnotation({ id: "note", number: 1, type: "General Note" }),
+      makeAnnotation({ id: "dim-a", number: 2 }),
+      makeAnnotation({
+        id: "numbered-points",
+        number: 3,
+        type: "Material",
+        value: "1. MAT'L GRADE 65-45-12\n2. HOT DIP GALVANIZE",
+      }),
+      makeAnnotation({ id: "dim-b", number: 4 }),
+    ]);
+
+    expect(result.map(({ id, number }) => ({ id, number }))).toEqual([
+      { id: "note", number: 3 },
+      { id: "dim-a", number: 1 },
+      { id: "numbered-points", number: 4 },
+      { id: "dim-b", number: 2 },
+    ]);
+  });
+
   it("ignores legacy label records when allocating visible numbers", () => {
     const result = renumberValueAnnotations([
       makeAnnotation({ id: "value-a", number: 2 }),

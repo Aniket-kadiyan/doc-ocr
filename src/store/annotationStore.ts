@@ -95,17 +95,17 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
 
   updateAnnotation: (id, patch) =>
     set((state) => ({
-      annotations: state.annotations.map((a) =>
-        a.id === id ? { ...a, ...patch } : a
+      // An edit can turn a value into a notes block, which moves it last.
+      annotations: renumberValueAnnotations(
+        state.annotations.map((a) => (a.id === id ? { ...a, ...patch } : a))
       ),
     })),
 
   moveAnnotationToNumber: (id, targetNumber) =>
     set((state) => ({
-      annotations: moveValueAnnotationToNumber(
-        state.annotations,
-        id,
-        targetNumber
+      // Notes stay after every dimension even when moved by hand.
+      annotations: renumberValueAnnotations(
+        moveValueAnnotationToNumber(state.annotations, id, targetNumber)
       ),
     })),
 
