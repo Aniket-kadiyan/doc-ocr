@@ -254,6 +254,8 @@ export function Sidebar({
                     const details = [
                       annotation.type,
                       annotation.range && `Tolerance ${annotation.range}`,
+                      annotation.max && `Max ${annotation.max}`,
+                      annotation.min && `Min ${annotation.min}`,
                       annotation.method,
                       annotation.tool,
                     ]

@@ -141,7 +141,7 @@ export function mergeScanCandidates(args: {
         ? "review"
         : incoming.state;
     const restoreState = ignored
-      ? existing.restoreState ?? "other"
+      ? existing.restoreState ?? "review"
       : undefined;
     const keepsReviewNumber =
       state === "review" ||
@@ -200,7 +200,7 @@ export function restoreScanCandidate(
     candidate.id === id && candidate.state === "ignored"
       ? {
           ...candidate,
-          state: candidate.restoreState ?? "other",
+          state: candidate.restoreState ?? "review",
           restoreState: undefined,
           updatedAt,
         }

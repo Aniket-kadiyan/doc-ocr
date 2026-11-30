@@ -102,3 +102,79 @@ def stacked_deviation_text(boxes: list[Box]) -> str | None:
     if not all(re.fullmatch(r"[+\-−–]?\d*[.,]?\d+", t) for t in (up, low)):
         return None
     return f"{value} {up}/{low}"
+
+
+# A limit's two numbers: unsigned decimals (".501", "66.16"); a part read
+# without its point ("501") is repaired from its partner below.
+_LIMIT_PART = re.compile(r"\d*[.,]?\d+")
+_PREFIX_SYMBOLS = {"Ø": "Ø", "∅": "Ø", "⌀": "Ø", "φ": "Ø", "ø": "Ø", "R": "R"}
+
+
+def _limit_number(text: str, partner: str) -> str:
+    if "." in text or "," in text or not text.isdigit():
+        return text
+    digits = re.sub(r"\D", "", partner)
+    point = partner.replace(",", ".").find(".")
+    if point < 0 or len(digits) != len(text):
+        return text
+    # "501" under-read from ".501": take the partner's point position.
+    lead = len(re.sub(r"\D", "", partner[:point]))
+    return text[:lead] + "." + text[lead:]
+
+
+def stacked_limit_text(boxes: list[Box]) -> str | None:
+    """
+    Read ``boxes`` as a limit dimension ``max/min``, or return ``None``.
+
+    The maximum is written over the minimum, both at full size and aligned
+    one under the other (".501" over ".498", "66.16" over "65.41"). A single
+    box to their left may carry the prefix (Ø, R, "2X"). Anything else in the
+    crop means it is not this pattern.
+    """
+    usable = [b for b in boxes if b.get("w", 0) > 1 and b.get("h", 0) > 1]
+    rows = [
+        b
+        for b in usable
+        if _LIMIT_PART.fullmatch((b.get("text") or "").strip())
+        and float(b.get("conf") or 0.0) >= _PART_CONFIDENCE_MIN
+    ]
+    if len(rows) != 2:
+        return None
+    upper, lower = sorted(rows, key=lambda b: _center(b)[1])
+    # Stacked: no vertical overlap, similar height, overlapping columns.
+    if _vertical_overlap(upper, lower) > 0:
+        return None
+    if not 0.6 <= upper["h"] / lower["h"] <= 1.6:
+        return None
+    if min(upper["x"] + upper["w"], lower["x"] + lower["w"]) - max(upper["x"], lower["x"]) <= 0:
+        return None
+
+    others = [b for b in usable if b is not upper and b is not lower]
+    prefix = ""
+    if others:
+        if len(others) > 1:
+            return None
+        box = others[0]
+        if box["x"] + box["w"] / 2.0 >= min(upper["x"], lower["x"]):
+            return None
+        text = (box.get("text") or "").strip()
+        if re.fullmatch(r"\d+\s*[xX×]", text):
+            prefix = text.upper().replace(" ", "").replace("×", "X") + " "
+        else:
+            # A low-confidence symbol box: trust only its shape class, and
+            # leave anything unrecognised to the caller's own Ø evidence.
+            prefix = _PREFIX_SYMBOLS.get(text, "")
+
+    up = (upper.get("text") or "").strip()
+    low = (lower.get("text") or "").strip()
+    up, low = _limit_number(up, low), _limit_number(low, up)
+    # Both limits are decimals: "3" over "8" is a fraction, and "0,500" over
+    # "0" a cut-off crop.
+    if not all(any(c in part for c in ".,") for part in (up, low)):
+        return None
+    try:
+        if float(up.replace(",", ".")) <= float(low.replace(",", ".")):
+            return None
+    except ValueError:
+        return None
+    return f"{prefix}{up}/{low}"

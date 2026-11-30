@@ -198,6 +198,17 @@ def test_a_frame_inside_a_word_is_a_letter_not_a_frame():
     assert kept == [real]
 
 
+def test_a_frame_boxed_whole_as_one_text_line_is_kept():
+    # The detector boxed the whole frame, a few pixels larger, as text.
+    line = {"x": 538, "y": 1047, "width": 122, "height": 39}
+    frame = {
+        "bbox": {"x": 541, "y": 1051, "width": 118, "height": 32},
+        "text": "○ 0.02 A",
+    }
+
+    assert gdt_pipeline.drop_frames_inside_text([frame], [line]) == [frame]
+
+
 def test_frame_text_keeps_the_tolerance_decimals_as_printed():
     frame = fcf_parse.FeatureControlFrame(id="f", bbox=(0, 0, 1, 1), page=1)
 

@@ -120,9 +120,15 @@ export async function loadScanCandidates(
     .toArray();
   return normalizeReviewCandidateNumbers(
     stored
-    .map(({ projectId: _projectId, ...candidate }) => {
+    .map(({ projectId: _projectId, ...candidate }): ScanCandidate => {
       void _projectId;
-      return candidate;
+      // Projects saved with grey "Other" candidates open with them in review.
+      return {
+        ...candidate,
+        state: candidate.state === "other" ? "review" : candidate.state,
+        restoreState:
+          candidate.restoreState === "other" ? "review" : candidate.restoreState,
+      };
     })
     .sort((left, right) => left.order - right.order)
   );

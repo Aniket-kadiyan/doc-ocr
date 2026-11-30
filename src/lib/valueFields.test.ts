@@ -6,9 +6,12 @@ import {
 import { findMalformedToleranceAnnotations } from "@/lib/export";
 import { toleranceForExport } from "@/lib/project";
 import { setEuropeanDecimalsEnabled } from "@/lib/scanSettings";
+import { annotationsFromRegions } from "@/lib/scanAnnotations";
+import type { SegmentRegion } from "@/lib/paddleOcrClient";
 import { makeAnnotation } from "@/test/annotationFixture";
 import {
   deriveRange,
+  limitValues,
   singleDeviationRange,
   stackedDeviationRange,
 } from "@/lib/valueFields";
@@ -58,11 +61,59 @@ describe("stackedDeviationRange", () => {
     expect(stackedDeviationRange("Ø8+0.2/0.2")).toBe("+0.2, -0.2");
   });
 
+  it("reads both deviations on one side of the nominal", () => {
+    expect(stackedDeviationRange("Ø100 -0.012/-0.034")).toBe("-0.012, -0.034");
+    expect(stackedDeviationRange("Ø100-0.012-0.034")).toBe("-0.012, -0.034");
+    expect(stackedDeviationRange("Ø8+0.2/+0.1")).toBe("+0.2, +0.1");
+    expect(stackedDeviationRange("Ø25.34 0 -0.02")).toBe("+0, -0.02");
+  });
+
   it("does not reinterpret fractions or unsupported pairs", () => {
     expect(stackedDeviationRange("1/1")).toBe("");
     expect(stackedDeviationRange("1 3/8")).toBe("");
-    expect(stackedDeviationRange("Ø8-0.1/-0.2")).toBe("");
-    expect(stackedDeviationRange("Ø8+0.2/+0.1")).toBe("");
+    expect(stackedDeviationRange("Ø8-0.2/-0.1")).toBe("");
+    expect(stackedDeviationRange("Ø8+0.1/+0.2")).toBe("");
+    expect(stackedDeviationRange("10 25")).toBe("");
+  });
+});
+
+describe("limitValues", () => {
+  it("reads a maximum written over its minimum", () => {
+    expect(limitValues("Ø.501/.498")).toEqual({ max: "0.501", min: "0.498" });
+    expect(limitValues("66.16/65.41")).toEqual({ max: "66.16", min: "65.41" });
+    expect(limitValues("Ø.501/.498(AS HEADED,")).toEqual({ max: "0.501", min: "0.498" });
+    expect(deriveRange("Ø.501/.498")).toBe("");
+  });
+
+  it("leaves fractions and stacked deviations alone", () => {
+    expect(limitValues("3/8")).toBeNull();
+    expect(limitValues("1 3/8")).toBeNull();
+    expect(limitValues("Ø8+0.3/0.2")).toBeNull();
+    expect(limitValues("Ø8 + 0.3/0.2")).toBeNull();
+    expect(deriveRange("Ø8 + 0.3/0.2")).toBe("+0.3, -0.2");
+    expect(limitValues("65.41/66.16")).toBeNull();
+    expect(limitValues("0.500/0")).toBeNull();
+  });
+
+  it("gives scanned limits Min and Max, and checksheet bounds", () => {
+    const [annotation] = annotationsFromRegions(
+      [
+        {
+          text: "66.16/65.41",
+          confidence: 0.9,
+          rotation: 0,
+          recognized: true,
+          valueBox: { x: 0, y: 0, width: 10, height: 10 },
+        } as SegmentRegion,
+      ],
+      1
+    );
+    expect([annotation.min, annotation.max, annotation.range]).toEqual(["65.41", "66.16", undefined]);
+    expect(findMalformedToleranceAnnotations([annotation])).toEqual([]);
+    const range = checksheetNumericRange("66.16/65.41", "65.41~66.16");
+    expect([range?.min, range?.max]).toEqual([65.41, 66.16]);
+    expect(checksheetNumericRange("66.16/65.41", "66.16~65.41")).toBeNull();
+    expect(checksheetNumericRange("25", "+ 0.2, - 0.1")).toEqual({ min: 24.9, max: 25.2 });
   });
 });
 
@@ -84,16 +135,19 @@ describe("singleDeviationRange", () => {
 describe("European decimals", () => {
   afterEach(() => setEuropeanDecimalsEnabled(false));
 
-  it("reads comma decimals and writes the tolerance with commas", () => {
+  it("reads comma decimals and writes the tolerance with points", () => {
     setEuropeanDecimalsEnabled(true);
     expect(deriveRange("78,9")).toBe("0");
-    expect(deriveRange("78,9 ±0,1")).toBe("+0,1, -0,1");
-    expect(deriveRange("45,25 +0,1 -0,05")).toBe("+0,1, -0,05");
-    expect(deriveRange("12,5 +0,2/-0,1")).toBe("+0,2, -0,1");
-    expect(toleranceForExport("+0,1", "78,9")).toBe("+0,1, -0");
+    expect(deriveRange("78,9 ±0,1")).toBe("+0.1, -0.1");
+    expect(deriveRange("45,25 +0,1 -0,05")).toBe("+0.1, -0.05");
+    expect(deriveRange("12,5 +0,2/-0,1")).toBe("+0.2, -0.1");
+    expect(deriveRange("Ø3,86 +0,01/0")).toBe("+0.01, -0");
+    expect(deriveRange("Ø100 -0,012/-0,034")).toBe("-0.012, -0.034");
+    expect(toleranceForExport("+0,1", "78,9")).toBe("+0.1, -0");
     expect(
       findMalformedToleranceAnnotations([
         makeAnnotation({ value: "78,9 ±0,1", range: "+0,1, -0,1" }),
+        makeAnnotation({ value: "Ø100 -0,012/-0,034", range: "-0.012, -0.034" }),
       ])
     ).toEqual([]);
   });
@@ -104,6 +158,26 @@ describe("European decimals", () => {
     expect(range?.min).toBeCloseTo(78.8);
     expect(range?.max).toBeCloseTo(79);
     expect(parseChecksheetReading("78,85")).toBe(78.85);
+    const hole = checksheetNumericRange("Ø100 -0,012/-0,034", "-0.012, -0.034");
+    expect(hole?.min).toBeCloseTo(99.966);
+    expect(hole?.max).toBeCloseTo(99.988);
+  });
+
+  it("stores scanned comma values with decimal points", () => {
+    setEuropeanDecimalsEnabled(true);
+    const [annotation] = annotationsFromRegions(
+      [
+        {
+          text: "Ø3,86 +0,01/0",
+          confidence: 0.9,
+          valueBox: { x: 0, y: 0, width: 10, height: 5 },
+        } as SegmentRegion,
+      ],
+      1,
+      1
+    );
+    expect(annotation.value).toBe("Ø3.86 +0.01/0");
+    expect(annotation.range).toBe("+0.01, -0");
   });
 
   it("leaves comma tolerances unresolved when the setting is off", () => {

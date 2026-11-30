@@ -15,6 +15,7 @@ already located by the user and goes straight to OCR.
 from __future__ import annotations
 
 import math
+import re
 import statistics
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
@@ -23,6 +24,7 @@ from typing import Any, Callable, Mapping, Sequence
 from PIL import Image
 
 import callout_detector
+from phi_detector import TOPO_ACCEPT as PHI_TOPOLOGY_ACCEPT, detect_phi_topology
 from feature_classifier import classify_feature
 from ocr_pipeline import NOTES_MAX_PAGE_FRACTION, _centre_inside, _final_scan_counts, _inside_border
 from page_scan import (
@@ -55,6 +57,68 @@ HARD_EXCLUSION_RULES = frozenset(
         "text_line_fragment",
     }
 )
+
+
+# A comma between two digits: the decimal mark on European drawings.
+_DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
+
+
+# A value that starts with a digit; a leading 0 before another digit is the
+# Ø glyph read as a zero ("05.27"), never part of the number.
+_BARE_NUMBER = re.compile(r"^(?:0(?=[1-9]))?(?=\.?\d)")
+
+
+def _with_diameter(text: str, crop: Image.Image) -> str:
+    """Put back the Ø the recogniser dropped, when the crop shows one.
+
+    The batch recogniser often returns "3.86" for a printed "Ø3,86". A slashed
+    ring at the reading start is decisive evidence (it scores 0 on every
+    plain value), so only that adds the prefix.
+    """
+
+    match = _BARE_NUMBER.match(text)
+    if match is None or detect_phi_topology(crop)[0] < PHI_TOPOLOGY_ACCEPT:
+        return text
+    return "Ø" + text[match.end():]
+
+
+# A limit dimension: its maximum over its minimum (".501/.498").
+_LIMIT_PAIR = re.compile(r"\d*[.,]\d+/\d*[.,]\d+$")
+# A read with nothing but a number in it ("66.161", "Ø.5018")...
+_BARE_READ = re.compile(r"[Ø⌀R]?[\d.,]+")
+# ...in a crop too narrow to hold it on one line was printed in two rows:
+# the flat read of "66.16" over "65.41". Single-line callouts fill more than
+# this width per character in crop heights.
+_ONE_LINE_FILL = 0.35
+
+
+def _two_rows(text: str, crop: Image.Image) -> bool:
+    return (
+        _BARE_READ.fullmatch(text) is not None
+        and crop.width < _ONE_LINE_FILL * len(text) * crop.height
+    )
+
+
+# A stacked pair read as one line glues its deviations into one number:
+# "Ø100" with "-0,012" over "-0,034" comes back as "Ø100-0.01208".
+_FUSED_DEVIATION = re.compile(r"\d\s*[+-]\s*\d*\.\d{4,}$")
+
+
+def _restacked(pipeline: Any, crop: Image.Image, read: Mapping[str, Any], european_decimals: bool) -> str:
+    """Re-read a callout whose deviations sit stacked beside it, or "".
+
+    One line read flattens "Ø5,27" with "+0,01" over "0" into "05,27*0.01";
+    a finer detection inside the crop separates the parts by position.
+    """
+
+    text = pipeline._stacked_deviation_read(crop, dict(read)) or ""
+    # A deviation pair always carries a sign ("+0.01/0", "0/-0.02"); "0.500/0"
+    # is a cut-off crop whose parts were glued together.
+    if not (re.search(r"[+-]", text) or _LIMIT_PAIR.search(text)):
+        return ""
+    if european_decimals:
+        text = _DECIMAL_COMMA.sub(".", text)
+    return _with_diameter(text.strip(), crop)
 
 
 def _state(text: str, decision: Any) -> tuple[str, str]:
@@ -118,12 +182,72 @@ def _zoomed_detections(
     image: Image.Image,
     page_layout: Any,
     scope_bbox: Mapping[str, float] | None,
+    check_cancelled: Callable[[], None],
 ) -> list[callout_detector.Detection]:
     """Every box the section, or each of the page's views, shows zoomed, in
     page pixels."""
 
     scopes = [scope_bbox] if scope_bbox is not None else _view_scopes(image, page_layout)
-    return [p for scope in scopes for p in _detect_section(render_region, scope, image.size)]
+    found = []
+    for scope in scopes:
+        check_cancelled()
+        found.extend(_detect_section(render_region, scope, image.size))
+    return found
+
+
+def _hidden_detections(
+    image: Image.Image, found: Sequence[callout_detector.Detection]
+) -> list[callout_detector.Detection]:
+    """The page detected again with every box in ``found`` painted white, as
+    the viewer's hide mode does: a callout crowded by its boxed neighbours
+    can surface once they are gone."""
+
+    from PIL import ImageDraw
+
+    hidden = image.copy()
+    draw = ImageDraw.Draw(hidden)
+    for detection in found:
+        draw.polygon(detection.corners(), fill="white")
+    return callout_detector.detect(hidden)
+
+
+def _whited_out(
+    image: Image.Image,
+    boxes: Sequence[Mapping[str, float]],
+    origin: tuple[float, float] = (0.0, 0.0),
+    scale: float = 1.0,
+) -> Image.Image:
+    """``image`` with each box painted white. Boxes are in page pixels;
+    ``origin`` is where the image starts on the page and ``scale`` its
+    pixels per page pixel."""
+
+    if not boxes:
+        return image
+    from PIL import ImageDraw
+
+    out = image.copy()
+    draw = ImageDraw.Draw(out)
+    ox, oy = origin
+    for b in boxes:
+        draw.rectangle(
+            [
+                (b["x"] - ox) * scale,
+                (b["y"] - oy) * scale,
+                (b["x"] + b["width"] - ox) * scale,
+                (b["y"] + b["height"] - oy) * scale,
+            ],
+            fill="white",
+        )
+    return out
+
+
+def _shared_fraction(box: Mapping[str, float], other: Mapping[str, float]) -> float:
+    """How much of the smaller of two boxes they share."""
+
+    w = min(box["x"] + box["width"], other["x"] + other["width"]) - max(box["x"], other["x"])
+    h = min(box["y"] + box["height"], other["y"] + other["height"]) - max(box["y"], other["y"])
+    smaller = min(box["width"] * box["height"], other["width"] * other["height"])
+    return max(w, 0.0) * max(h, 0.0) / max(smaller, 1e-9)
 
 
 def _view_scopes(image: Image.Image, page_layout: Any) -> list[dict[str, float]]:
@@ -266,8 +390,11 @@ def scan_with_detector(
     layout: Callable[[], Any],
     scope_bbox: Mapping[str, float] | None = None,
     existing_value_boxes: Sequence[Mapping[str, float]] = (),
+    hidden_value_boxes: Sequence[Mapping[str, float]] = (),
     read_frames: bool = True,
+    european_decimals: bool = False,
     progress_callback: Callable[..., None] | None = None,
+    check_cancelled: Callable[[], None] = lambda: None,
     detail_image: Image.Image | None = None,
     render_region: Callable[[tuple[float, float, float, float], float], Image.Image] | None = None,
 ) -> dict[str, Any]:
@@ -281,6 +408,11 @@ def scan_with_detector(
     ``zoom`` times ``image``'s resolution; given one, a section, or each
     drawing view of a page, is also detected on its own zoomed render, for
     callouts the page detection missed.
+    ``hidden_value_boxes`` (``image`` pixels) are the balloons hidden in the
+    viewer: they are painted white in every image the detector sees, so a
+    callout they crowd can surface.
+    ``european_decimals`` reads a comma between digits as the decimal point
+    ("Ø23,50" is Ø23.50), so the value gate and label rules see "Ø23.50".
     """
 
     def report(**progress: Any) -> None:
@@ -300,6 +432,31 @@ def scan_with_detector(
     # from differs. The published centres are limited to the scope either way.
     detail = detail_image or image
     to_page = image.width / detail.width
+    detail = _whited_out(detail, hidden_value_boxes, scale=1 / to_page)
+    if render_region is not None and hidden_value_boxes:
+        render_clean = render_region
+
+        def render_region(
+            box: tuple[float, float, float, float], zoom: float
+        ) -> Image.Image:
+            return _whited_out(render_clean(box, zoom), hidden_value_boxes, box[:2], zoom)
+
+    if hidden_value_boxes:
+        report(
+            stage="detecting",
+            message=f"Finding callouts with {len(hidden_value_boxes)} hidden balloons whited out",
+            percent=10,
+            completed=0,
+            total=1,
+            operation_label="Callout detection",
+            overlay={
+                "enabled": True,
+                "page_width": image.width,
+                "page_height": image.height,
+                "scope_kind": scope_kind,
+                "hidden_masks": [dict(b) for b in hidden_value_boxes],
+            },
+        )
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending_layout = pool.submit(layout)
         found = [(d, d.scaled(to_page)) for d in callout_detector.detect(detail)]
@@ -388,12 +545,18 @@ def scan_with_detector(
         for batch in batches:
             if not batch:
                 continue
+            check_cancelled()
+            crops = [callout_detector.upright_crop(detail, d) for d, _ in batch]
             reads = pipeline._recognize_page_batch(
-                [callout_detector.upright_crop(detail, d) for d, _ in batch],
+                crops,
                 batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
             )
-            for (_, detection), read in zip(batch, reads):
-                candidate = PageValueCandidate(text=str(read.get("text") or ""), bbox=detection.bbox())
+            for (_, detection), read, crop in zip(batch, reads, crops):
+                read_text = str(read.get("text") or "")
+                if european_decimals:
+                    read_text = _DECIMAL_COMMA.sub(".", read_text)
+                read_text = _with_diameter(read_text.strip(), crop)
+                candidate = PageValueCandidate(text=read_text, bbox=detection.bbox())
                 candidates.append(candidate)
                 # Keep the detector's per-candidate filtering in reading order.
                 decision = evaluate_page_value(
@@ -402,6 +565,24 @@ def scan_with_detector(
                     table_masks=table_masks,
                     page_size=image.size,
                 )
+                fused = decision.accepted and (
+                    _FUSED_DEVIATION.search(read_text) is not None or _two_rows(read_text, crop)
+                )
+                if decision.rule_name == "invalid_engineering_value" or fused:
+                    check_cancelled()
+                    restacked = _restacked(pipeline, crop, read, european_decimals)
+                    # An accepted read is replaced only by a real pair.
+                    if restacked and (not fused or "/" in restacked):
+                        retry = PageValueCandidate(text=restacked, bbox=detection.bbox())
+                        retry_decision = evaluate_page_value(
+                            retry,
+                            page_candidates=[*candidates[:-1], retry],
+                            table_masks=table_masks,
+                            page_size=image.size,
+                        )
+                        if retry_decision.accepted:
+                            candidate, decision = retry, retry_decision
+                            candidates[-1] = retry
                 text = candidate.text.strip()
                 state, reason = _state(text, decision)
                 rule_counts[decision.rule_name] = rule_counts.get(decision.rule_name, 0) + 1
@@ -475,7 +656,8 @@ def scan_with_detector(
         # for this worker to finish so it cannot outlive its scan job.
         with ThreadPoolExecutor(max_workers=1) as zoom_pool:
             pending_zoom = zoom_pool.submit(
-                _zoomed_detections, render_region, image, page_layout, scope_bbox
+                _zoomed_detections, render_region, image, page_layout, scope_bbox,
+                check_cancelled,
             )
             try:
                 read_values(found)
@@ -490,6 +672,7 @@ def scan_with_detector(
                 try:
                     zoomed = pending_zoom.result()
                 except Exception:  # the page pass already has its boxes
+                    check_cancelled()
                     zoomed = []
             finally:
                 pending_zoom.cancel()
@@ -507,6 +690,28 @@ def scan_with_detector(
         found += added
         read_values(added)
 
+    # The page again with every box found so far, zoomed ones included,
+    # hidden: a callout crowded by its boxed neighbours can surface once they
+    # are gone (crankcase 0.29 beside a zoomed 0.36).
+    check_cancelled()
+    try:
+        hidden = _hidden_detections(detail, [d for d, _ in found])
+    except Exception:  # noqa: BLE001 - the earlier passes already have their boxes
+        hidden = []
+    revealed = []
+    for d in hidden:
+        p = d.scaled(to_page)
+        box = p.bbox()
+        # Ink left at a whited-out box's edge is that value again: crankcase
+        # 2.064 beside its page read "2064" shares half the narrower box,
+        # while 0.29 only touches 0.36.
+        if not any(_shared_fraction(box, other) > 0.25 for other in page_boxes):
+            page_boxes.append(box)
+            revealed.append((d, p))
+    revealed = prepared(revealed)
+    found += revealed
+    read_values(revealed)
+
     report(
         stage="notes",
         message=f"Reading {len(note_boxes)} detected notes",
@@ -517,6 +722,7 @@ def scan_with_detector(
     )
     page_area = float(image.width) * float(image.height)
     for detail_box, _ in note_boxes:
+        check_cancelled()
         notes_region = _read_note(
             pipeline, detail, detail_box, to_page, [page.bbox() for _, page in found]
         )

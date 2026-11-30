@@ -112,6 +112,7 @@ describe("scan overlay coordinates", () => {
       page_height: 2068,
       scope_kind: "page",
       table_masks: [{ x: 100, y: 200, width: 300, height: 400 }],
+      hidden_masks: [{ x: 50, y: 60, width: 70, height: 80 }],
       panels: [
         { x: 0, y: 0, width: 954, height: 1268, id: "P1", state: "active" },
       ],
@@ -154,6 +155,7 @@ describe("scan overlay coordinates", () => {
     expect(mapped?.panels[0].width).toBeCloseTo(954 / displayScale, 6);
     expect(mapped?.tableMasks[0].y).toBeCloseTo(200 / displayScale, 6);
     expect(mapped?.overlaps[0].height).toBeCloseTo(40 / displayScale, 6);
+    expect(mapped?.hiddenMasks[0].x).toBeCloseTo(50 / displayScale, 6);
     // Panel identity survives the mapping.
     expect(mapped?.panels[0]).toMatchObject({ id: "P1", state: "active" });
   });
@@ -181,6 +183,7 @@ describe("scan overlay coordinates", () => {
       page: 1,
       scopeKind: "page",
       displayScale,
+      hiddenValueBoxes: [{ x: 10, y: 20, width: 30, height: 40 }],
     });
 
     const request = fetchMock.mock.calls[0][1] as RequestInit;
@@ -190,6 +193,15 @@ describe("scan overlay coordinates", () => {
     expect(submitted.get("pdf_render_scale")).toBe(String(250 / 72));
     expect(submitted.get("gdt")).toBe("true");
     expect(submitted.get("slanted")).toBe("true");
+    // Hidden balloons travel in the scanned image's pixels, like the scope.
+    expect(JSON.parse(String(submitted.get("hidden_value_boxes")))).toEqual([
+      {
+        x: 10 * displayScale,
+        y: 20 * displayScale,
+        width: 30 * displayScale,
+        height: 40 * displayScale,
+      },
+    ]);
   });
 
   it("normalizes impossible counts from a completed legacy scan job", async () => {

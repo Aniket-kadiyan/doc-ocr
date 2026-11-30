@@ -72,6 +72,18 @@ describe("tolerance export validation", () => {
 
     expect(findMalformedToleranceAnnotations(annotations)).toEqual([]);
   });
+
+  it("requires two ordered decimal limits when a dimension has Min/Max", () => {
+    const annotations = [
+      makeAnnotation({ id: "zero-min", value: "Ø.501/.498", min: "0", max: "0.501" }),
+      makeAnnotation({ id: "cleared-min", value: "Ø.501/.498", min: "", max: "0.501" }),
+      makeAnnotation({ id: "missing-max", value: "Ø.501/.498", min: "0.498" }),
+      makeAnnotation({ id: "reversed-text", value: "65.41/66.16" }),
+      makeAnnotation({ id: "hex-max", min: "0", max: "0x10" }),
+    ];
+    expect(findMalformedToleranceAnnotations(annotations).map(({ id }) => id))
+      .toEqual(["cleared-min", "missing-max", "reversed-text", "hex-max"]);
+  });
 });
 
 describe("inspection exports", () => {
@@ -113,6 +125,8 @@ describe("inspection exports", () => {
       Label: "",
       Value: "25",
       Tolerance: "0",
+      Min: "",
+      Max: "",
       part1: "",
       Method: "",
       Tool: "",
@@ -144,13 +158,13 @@ describe("inspection exports", () => {
       '"Revision Number","C"',
     ]);
     expect(lines[5]).toBe(
-      '"S.no","Label","Value","Tolerance","part1","Method","Tool"'
+      '"S.no","Label","Value","Tolerance","Min","Max","part1","Method","Tool"'
     );
     // Header + one line per value, before the title-block section.
     expect(lines.slice(5, 5 + valueRowCount + 1)).toHaveLength(
       valueRowCount + 1
     );
-    expect(lines[6]).toBe('"1","","25","0","","",""');
+    expect(lines[6]).toBe('"1","","25","0","","","","",""');
   });
 
   it("exports one escaped XML row per value", () => {

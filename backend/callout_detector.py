@@ -131,6 +131,7 @@ class Detection:
 
 _session: Any | None = None
 _session_lock = threading.Lock()
+_inference_lock = threading.Lock()
 
 
 def available() -> bool:
@@ -281,20 +282,20 @@ def detect(image: Image.Image) -> list[Detection]:
     boxed, gain, pad_x, pad_y = letterbox(rgb)
     tensor = boxed.transpose(2, 0, 1)[None].astype(np.float32) / 255.0
     session = _get_session()
-    (output,) = session.run(None, {session.get_inputs()[0].name: tensor})
+    # ONNX is a separate CPU resource, not a lease from the Paddle pool.
+    # Allow one detector call at a time even with multiple scan workers.
+    with _inference_lock:
+        (output,) = session.run(None, {session.get_inputs()[0].name: tensor})
     return decode(output, gain=gain, pad_x=pad_x, pad_y=pad_y)
 
 
 def render_pdf_page(pdf: bytes, page_index: int) -> Image.Image:
     """One PDF page at the resolution the detector was trained on."""
 
-    import pypdfium2 as pdfium
+    from pdfium_runtime import open_pdf_page, render_pdf_page as render_page
 
-    document = pdfium.PdfDocument(pdf)
-    try:
-        return document[page_index].render(scale=TRAINING_DPI / 72.0).to_pil().convert("RGB")
-    finally:
-        document.close()
+    with open_pdf_page(pdf, page_index) as page:
+        return render_page(page, scale=TRAINING_DPI / 72.0)
 
 
 def render_pdf_region(
@@ -303,17 +304,13 @@ def render_pdf_region(
     """``box`` ``(x, y, w, h)`` of a page, in points from its top-left corner
     as rendered, at ``scale`` pixels per point."""
 
-    import pypdfium2 as pdfium
+    from pdfium_runtime import open_pdf_page, render_pdf_page as render_page
 
-    document = pdfium.PdfDocument(pdf)
-    try:
-        page = document[page_index]
+    with open_pdf_page(pdf, page_index) as page:
         page_width, page_height = page.get_size()
         x, y, w, h = box
         crop = (x, page_height - (y + h), page_width - (x + w), y)
-        return page.render(scale=scale, crop=crop).to_pil().convert("RGB")
-    finally:
-        document.close()
+        return render_page(page, scale=scale, crop=crop)
 
 
 def upright_crop(image: Image.Image, detection: Detection) -> Image.Image:
