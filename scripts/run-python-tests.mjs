@@ -20,6 +20,7 @@ const python = existsSync(virtualenvPython)
 
 const fastTests = [
   "backend/test_angle_utils.py",
+  "backend/test_callout_detector.py",
   "backend/test_checksheet_converter.py",
   "backend/test_classify_route.py",
   "backend/test_checksheet_storage.py",
@@ -38,6 +39,7 @@ const fastTests = [
   "backend/test_detection_dedupe.py",
   "backend/test_detection_passes.py",
   "backend/test_dimension_digits.py",
+  "backend/test_drawing_sections.py",
   "backend/test_fcf_hairline.py",
   "backend/test_fcf_parse.py",
   "backend/test_gdt_context.py",
@@ -62,6 +64,7 @@ const fastTests = [
   "backend/test_segment_quality.py",
   "backend/test_source_images.py",
   "backend/test_text_layer_scan.py",
+  "backend/test_yolo_scan.py",
   "tools/balloon_builder/test_balloon_builder.py",
 ];
 

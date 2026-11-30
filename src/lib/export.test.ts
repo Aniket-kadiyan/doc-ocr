@@ -5,6 +5,7 @@ import {
   exportXML,
   findMalformedToleranceAnnotations,
 } from "@/lib/export";
+import { buildInspectionSheet } from "@/lib/project";
 import { makeAnnotation } from "@/test/annotationFixture";
 import type { PageReferenceTable } from "@/types/referencePoint";
 
@@ -202,5 +203,19 @@ describe("inspection exports", () => {
     const xml = exportXML(annotations, [], undefined, referenceTables);
     expect(xml).toContain('<cell name="Label">A_Z</cell>');
     expect(xml).toContain('<cell name="Value">3</cell>');
+  });
+});
+
+describe("notes in exports", () => {
+  it("lists notes after every dimension, even in a project saved before the rule", () => {
+    const sheet = buildInspectionSheet([
+      makeAnnotation({ id: "note", number: 1, type: "Note", value: "DEBURR" }),
+      makeAnnotation({ id: "dim", number: 2, value: "25" }),
+    ]);
+
+    expect(sheet.rows.slice(0, 2).map((row) => row.slice(0, 3))).toEqual([
+      ["1", "", "25"],
+      ["2", "", "DEBURR"],
+    ]);
   });
 });

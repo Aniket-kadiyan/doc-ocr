@@ -8,7 +8,11 @@ import {
   normalizeDocumentMetadata,
   type DocumentMetadata,
 } from "@/types/documentMetadata";
-import { deriveRange, hasToleranceIntent } from "@/lib/valueFields";
+import {
+  deriveRange,
+  hasToleranceIntent,
+  pointDecimals,
+} from "@/lib/valueFields";
 import type { PageReferenceTable } from "@/types/referencePoint";
 
 const TOLERANCE_NUMBER = String.raw`(?:\d+(?:\.\d+)?|\.\d+)`;
@@ -31,7 +35,7 @@ export function findMalformedToleranceAnnotations(
       annotation.range,
       annotation.value
     ).trim();
-    if (tolerance) return !VALID_TOLERANCE.test(tolerance);
+    if (tolerance) return !VALID_TOLERANCE.test(pointDecimals(tolerance));
 
     return deriveRange(annotation.value) === "" &&
       hasToleranceIntent(annotation.value);

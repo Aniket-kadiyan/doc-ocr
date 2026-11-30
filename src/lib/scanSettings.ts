@@ -48,3 +48,28 @@ export function setSlantedScanEnabled(enabled: boolean): void {
   }
   window.dispatchEvent(new CustomEvent(SCAN_SETTINGS_EVENT));
 }
+
+const EUROPEAN_DECIMALS_KEY = "doc_ocr_european_decimals";
+let europeanDecimalsInMemory = false;
+
+/** Drawings write decimals with a comma ("78,9" is 78.9). */
+export function isEuropeanDecimalsEnabled(): boolean {
+  if (typeof window === "undefined") return europeanDecimalsInMemory;
+  try {
+    const stored = localStorage.getItem(EUROPEAN_DECIMALS_KEY);
+    return stored == null ? europeanDecimalsInMemory : stored === "1";
+  } catch {
+    return europeanDecimalsInMemory;
+  }
+}
+
+export function setEuropeanDecimalsEnabled(enabled: boolean): void {
+  europeanDecimalsInMemory = enabled;
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(EUROPEAN_DECIMALS_KEY, enabled ? "1" : "0");
+  } catch {
+    // Private/locked-down browsers retain the setting for this page only.
+  }
+  window.dispatchEvent(new CustomEvent(SCAN_SETTINGS_EVENT));
+}

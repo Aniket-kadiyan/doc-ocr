@@ -66,7 +66,7 @@ logger = logging.getLogger(__name__)
 # changes nothing until `npm run ocr-api` is restarted -- and a scan from a
 # stale process is indistinguishable from a scan that found nothing, which has
 # cost real debugging time. Bump this whenever scan behaviour changes.
-OCR_CHANGESET_ID = "mvp2-final-scan-accounting"
+OCR_CHANGESET_ID = "mvp2-opt-in-model-scan"
 #: A section-scan value read below this confidence is excluded rather than
 #: ballooned. See the gate in ``segment`` for the measurement behind it.
 SECTION_MIN_CONFIDENCE = 0.6
@@ -4637,9 +4637,13 @@ class OcrPipeline:
         self,
         image: Image.Image,
         *,
+        boxes: Sequence[tuple[tuple[float, float, float, float], bool]] | None = None,
         progress_callback: Callable[..., None] | None = None,
     ) -> list[dict[str, Any]]:
         """Every feature control frame on the page, as scan regions.
+
+        With ``boxes`` (``((x, y, w, h), vertical)`` callouts a detector
+        already found), frames are looked for only around those.
 
         Fails soft: the frame pass is additive to a scan that already works
         without it, and an operator mid-inspection needs the values the scan
@@ -4685,6 +4689,8 @@ class OcrPipeline:
                 except Exception:  # noqa: BLE001 - one unreadable cell
                     return ("", 0.0)
 
+            if boxes is not None:
+                return gdt_pipeline.scan_regions_in_boxes(image, boxes, ocr_fn=ocr_fn)
             return gdt_pipeline.scan_regions(
                 image,
                 ocr_fn=ocr_fn,

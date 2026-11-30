@@ -1,0 +1,569 @@
+"""Page and section scans driven by the trained callout detector.
+
+The detector replaces the classic route's tiled text detection, quarter-turn
+and slanted passes: one model pass boxes every callout on the page, oriented
+along its own text. Each box is turned upright, read by the same batch
+recogniser, gated by the same page value policy and labelled by the same
+rules, so the result is the scan-job contract the client already consumes.
+Notes are read from the detector's note boxes, and feature control frames
+are looked for only around its other boxes, never over the whole sheet.
+
+Draw Value (``/ocr/recognize``) never comes here: a single drawn value is
+already located by the user and goes straight to OCR.
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Mapping, Sequence
+
+from PIL import Image
+
+import callout_detector
+from feature_classifier import classify_feature
+from ocr_pipeline import NOTES_MAX_PAGE_FRACTION, _centre_inside, _final_scan_counts, _inside_border
+from page_scan import (
+    PAGE_SCAN_RECOGNITION_BATCH_SIZE,
+    bbox_center_in_scope,
+    bbox_intersects_scope,
+    overlaps_existing_value,
+)
+from page_value_filters import PageValueCandidate, evaluate_page_value
+
+# The first batch is small so the first balloons reach the client in about
+# two seconds; later batches use the recogniser's normal batch size.
+FIRST_BATCH_SIZE = 6
+# A box this many times longer than it is tall is a line of prose, not a
+# value. Every crop in a recogniser batch is padded to the widest, so prose
+# read early slows the values around it; it is read last instead.
+PROSE_MIN_ASPECT = 6.0
+
+# The classic route's hard exclusions: a value here is never worth a review.
+HARD_EXCLUSION_RULES = frozenset(
+    {
+        "table_region",
+        "sheet_frame_label",
+        "detail_view_section",
+        "scale_information",
+        "date",
+        "revision_history",
+        "note_information",
+        "document_metadata",
+        "text_line_fragment",
+    }
+)
+
+
+def _state(text: str, decision: Any) -> tuple[str, str]:
+    """Eligible, review or excluded for one read, with the reason."""
+
+    if decision.rule_name in HARD_EXCLUSION_RULES:
+        return "excluded", decision.reason
+    if not text:
+        return "review", "The detector found a callout but recognition returned no text"
+    if not decision.accepted:
+        if decision.rule_name == "no_numeric_component":
+            return "excluded", decision.reason
+        return "review", "The detected callout could not be read as an engineering value"
+    return "eligible", decision.reason
+
+
+# A section is also detected on its own render, its long side at the
+# model's input size: tight stacked dimension chains the model misses at page scale
+# (crankcase top view: 1 of 7) it finds zoomed (6 of 7 at 3.1x). A section
+# smaller than the page over this factor is grown about its centre instead
+# of zoomed further. The margin, a fraction of the page's long side, keeps
+# callouts on the scope's edge whole.
+SECTION_MAX_ZOOM = 3.0
+SECTION_MARGIN = 0.01
+
+
+def _section_region(
+    scope: Mapping[str, float], page_size: tuple[int, int]
+) -> tuple[float, float, float, float]:
+    """The part of the page, in page pixels, a section is detected on."""
+
+    page_w, page_h = page_size
+    long_side = max(page_w, page_h)
+    margin = SECTION_MARGIN * long_side
+    x0 = max(scope["x"] - margin, 0.0)
+    y0 = max(scope["y"] - margin, 0.0)
+    x1 = min(scope["x"] + scope["width"] + margin, float(page_w))
+    y1 = min(scope["y"] + scope["height"] + margin, float(page_h))
+    grow = long_side / SECTION_MAX_ZOOM - max(x1 - x0, y1 - y0)
+    if grow > 0:
+        x0, x1 = max(x0 - grow / 2, 0.0), min(x1 + grow / 2, float(page_w))
+        y0, y1 = max(y0 - grow / 2, 0.0), min(y1 + grow / 2, float(page_h))
+    return x0, y0, x1 - x0, y1 - y0
+
+
+def _detect_section(
+    render_region: Callable[[tuple[float, float, float, float], float], Image.Image],
+    scope: Mapping[str, float],
+    page_size: tuple[int, int],
+) -> list[callout_detector.Detection]:
+    """Detections in a section's own render, in page pixels."""
+
+    x, y, w, h = _section_region(scope, page_size)
+    zoom = callout_detector.INPUT_SIZE / max(w, h)
+    found = callout_detector.detect(render_region((x, y, w, h), zoom))
+    return [replace(d.scaled(1 / zoom), cx=d.cx / zoom + x, cy=d.cy / zoom + y) for d in found]
+
+
+def _zoomed_detections(
+    render_region: Callable[[tuple[float, float, float, float], float], Image.Image],
+    image: Image.Image,
+    page_layout: Any,
+    scope_bbox: Mapping[str, float] | None,
+) -> list[callout_detector.Detection]:
+    """Every box the section, or each of the page's views, shows zoomed, in
+    page pixels."""
+
+    scopes = [scope_bbox] if scope_bbox is not None else _view_scopes(image, page_layout)
+    return [p for scope in scopes for p in _detect_section(render_region, scope, image.size)]
+
+
+def _view_scopes(image: Image.Image, page_layout: Any) -> list[dict[str, float]]:
+    """The page's drawing views, as sections to look at zoomed. Text
+    sections (notes, labels, the title block) are left to the page pass."""
+
+    from drawing_sections import detect_drawing_sections
+
+    try:
+        sections = detect_drawing_sections(image, table_masks=page_layout.table_masks)
+    except Exception:  # noqa: BLE001 - the page pass already has its boxes
+        return []
+    return [section.bbox.to_dict() for section in sections if section.kind == "view"]
+
+
+# White border the line detector needs around a note's text.
+NOTE_DETECT_PAD = 12
+# The detector's note box can stop a letter short of the text; the crop
+# reaches this fraction of the box past each end of its lines. Not across
+# them: that picks up the labels printed beside a note.
+NOTE_REACH = 0.06
+
+
+def _read_note(
+    pipeline: Any,
+    image: Image.Image,
+    detection: callout_detector.Detection,
+    to_page: float,
+    other_boxes: Sequence[Mapping[str, float]] = (),
+) -> dict[str, Any] | None:
+    """One detected note, read line by line, as a General Note region.
+
+    A line centred in ``other_boxes`` (another detected callout overlapping
+    the note, such as a view label) belongs to that callout, not the note.
+
+    The note is turned upright along the detector's own angle, split into
+    lines by the text detector, and the lines are read in one recogniser
+    batch: a few small crops instead of a pass over the whole sheet. The
+    lines are joined by the notes code's own grouping, so numbered points
+    split exactly as they do for any other note.
+    """
+    from note_blocks import Fragment, TextBlock, build_lines, normalized_note_text
+
+    reach = detection.width * NOTE_REACH
+    detection = replace(detection, width=detection.width + 2 * reach)
+    upright = callout_detector.upright_crop(image, detection)
+    padded = Image.new("RGB", (upright.width + 2 * NOTE_DETECT_PAD, upright.height + 2 * NOTE_DETECT_PAD), "white")
+    padded.paste(upright, (NOTE_DETECT_PAD, NOTE_DETECT_PAD))
+    lines = [
+        (x - NOTE_DETECT_PAD, y - NOTE_DETECT_PAD, w, h)
+        for x, y, w, h, _conf in pipeline._run_text_detector(padded)
+        if w >= 2 and h >= 2
+    ]
+    if not lines:
+        return None
+    reads = pipeline._recognize_page_batch(
+        [upright.crop((int(x), int(y), int(x + w), int(y + h))) for x, y, w, h in lines],
+        batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
+    )
+    # A note printed the other way up reads line by line correctly once each
+    # line is turned, but its lines then run bottom to top.
+    flipped = sum(int(r.get("orientation_correction") or 0) == 180 for r in reads) * 2 > len(reads)
+    width, height = upright.size
+
+    def to_page_box(box: Mapping[str, float]) -> dict[str, float]:
+        """An upright-crop box as an axis-aligned box in page pixels."""
+        theta = math.radians(detection.angle + (180.0 if flipped else 0.0))
+        ux, uy = math.cos(theta), math.sin(theta)
+        xs, ys = [], []
+        for u, v in (
+            (box["x"], box["y"]),
+            (box["x"] + box["width"], box["y"]),
+            (box["x"], box["y"] + box["height"]),
+            (box["x"] + box["width"], box["y"] + box["height"]),
+        ):
+            du, dv = u - width / 2.0, v - height / 2.0
+            xs.append((detection.cx + du * ux - dv * uy) * to_page)
+            ys.append((detection.cy + du * uy + dv * ux) * to_page)
+        return {
+            "x": round(min(xs), 1),
+            "y": round(min(ys), 1),
+            "width": round(max(xs) - min(xs), 1),
+            "height": round(max(ys) - min(ys), 1),
+        }
+
+    fragments = []
+    for (x, y, w, h), read in zip(lines, reads):
+        text = str(read.get("text") or "").strip()
+        # Only the box's own lines: the reach exists to finish a clipped
+        # line, not to collect the value printed beyond its end.
+        if not text or not reach <= x + w / 2.0 <= upright.width - reach:
+            continue
+        if flipped:
+            x, y = width - x - w, height - y - h
+        if any(_centre_inside(to_page_box({"x": x, "y": y, "width": w, "height": h}), box) for box in other_boxes):
+            continue
+        fragments.append(Fragment(text=text, x=x, y=y, w=w, h=h, confidence=float(read.get("confidence") or 0.0)))
+    built = sorted(build_lines(fragments), key=lambda line: (line.ly, line.lx))
+    if not built:
+        return None
+    block = TextBlock(lines=built)
+
+    page = detection.scaled(to_page)
+    text = normalized_note_text(block)
+    region = {
+        "candidate_id": f"YN{int(page.cx):05d}{int(page.cy):05d}",
+        "bbox": page.bbox(),
+        "text": text,
+        "confidence": round(block.confidence, 4),
+        "type": "General Note",
+        "category": "General Note",
+        "subtype": None,
+        "label": "General Notes",
+        "orientation": "vertical" if abs(page.angle) > 45.0 else "horizontal",
+        "rotation": 0 if page.upright else page.angle,
+        "needs_review": False,
+        "recognized": bool(text),
+        "agreement": 0.0,
+        "engine": "callout-detector+paddleocr",
+        "symbols_detected": None,
+        "note_reason": "detected note",
+        "heading": None,
+        "raw_text": "\n".join(line.text for line in built),
+        "lines": [
+            {"text": line.text, "bbox": to_page_box(line.page_box()), "heading": False}
+            for line in block.all_lines
+        ],
+        "detector_class": page.class_name,
+        "detector_score": round(page.score, 3),
+    }
+    if not page.upright:
+        region["oriented_box"] = page.oriented_box()
+    return region
+
+
+def scan_with_detector(
+    pipeline: Any,
+    image: Image.Image,
+    *,
+    layout: Callable[[], Any],
+    scope_bbox: Mapping[str, float] | None = None,
+    existing_value_boxes: Sequence[Mapping[str, float]] = (),
+    read_frames: bool = True,
+    progress_callback: Callable[..., None] | None = None,
+    detail_image: Image.Image | None = None,
+    render_region: Callable[[tuple[float, float, float, float], float], Image.Image] | None = None,
+) -> dict[str, Any]:
+    """Scan a page, or the centres inside ``scope_bbox``, with the detector.
+
+    ``layout`` builds the page layout; it runs alongside detection.
+    ``detail_image`` is the same page at a higher resolution, when one can be
+    rendered from the source PDF. Detection and reading use it; everything
+    published is mapped back to ``image`` pixels.
+    ``render_region(box, zoom)`` renders ``box`` (``image`` pixels) at
+    ``zoom`` times ``image``'s resolution; given one, a section, or each
+    drawing view of a page, is also detected on its own zoomed render, for
+    callouts the page detection missed.
+    """
+
+    def report(**progress: Any) -> None:
+        if progress_callback is not None:
+            progress_callback(**progress)
+
+    scope_kind = "page" if scope_bbox is None else "section"
+    report(
+        stage="detecting",
+        message="Finding callouts with the trained detector",
+        percent=10,
+        completed=0,
+        total=1,
+        operation_label="Callout detection",
+    )
+    # Reading always uses the page's detail render; only where the boxes come
+    # from differs. The published centres are limited to the scope either way.
+    detail = detail_image or image
+    to_page = image.width / detail.width
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending_layout = pool.submit(layout)
+        found = [(d, d.scaled(to_page)) for d in callout_detector.detect(detail)]
+        page_layout = pending_layout.result()
+    page_boxes = [p.bbox() for _, p in found]
+    frame_boxes: list[tuple[tuple[float, float, float, float], bool]] = []
+    skipped_existing: list[callout_detector.Detection] = []
+    note_boxes: list[tuple[callout_detector.Detection, callout_detector.Detection]] = []
+
+    def prepared(
+        pairs: list[tuple[callout_detector.Detection, callout_detector.Detection]],
+    ) -> list[tuple[callout_detector.Detection, callout_detector.Detection]]:
+        """The values to read: in scope, not already ballooned, notes set
+        aside, in reading order."""
+        if scope_bbox is not None:
+            pairs = [(d, p) for d, p in pairs if bbox_center_in_scope(p.bbox(), scope_bbox)]
+        # Any callout may carry a feature control frame, including one already
+        # ballooned: a frame upgrades the tolerance balloon it encloses.
+        frame_boxes.extend(
+            ((b["x"], b["y"], b["width"], b["height"]), abs(p.angle) > 45.0)
+            for d, p in pairs
+            if d.class_name != "note"
+            for b in (p.bbox(),)
+        )
+        skipped = [p for _, p in pairs if overlaps_existing_value(p.bbox(), existing_value_boxes)]
+        skipped_existing.extend(skipped)
+        pairs = [(d, p) for d, p in pairs if p not in skipped]
+        # Notes are paragraphs: they are read line by line after the values,
+        # not through the single-line value recogniser.
+        note_boxes.extend((d, p) for d, p in pairs if d.class_name == "note")
+        values = [(d, p) for d, p in pairs if d.class_name != "note"]
+        # Number the final balloons down the page rather than by detector
+        # confidence. A row is one
+        # typical callout tall, whatever the render resolution.
+        row = statistics.median([p.height for _, p in values]) if values else 1.0
+        values.sort(
+            key=lambda pair: (
+                pair[1].width >= PROSE_MIN_ASPECT * pair[1].height,
+                round(pair[1].cy / max(row, 1.0)),
+                pair[1].cx,
+            )
+        )
+        return values
+
+    found = prepared(found)
+
+    table_masks = [mask.to_dict() for mask in page_layout.table_masks]
+    candidates: list[PageValueCandidate] = []
+    regions: list[dict[str, Any]] = []
+    review_candidates: list[dict[str, Any]] = []
+    candidate_outcomes: list[dict[str, Any]] = []
+    rule_counts: dict[str, int] = {}
+
+    def snapshot() -> dict[str, Any]:
+        counts = _final_scan_counts(regions, review_candidates, candidate_outcomes)
+        return {
+            "count": counts["eligible_count"],
+            "coordinate_space": "page",
+            **counts,
+            "duplicates_removed": 0,
+            "skipped_existing_count": len(skipped_existing),
+            "filter_rule_counts": dict(sorted(rule_counts.items())),
+            "regions": list(regions),
+            "review_candidates": list(review_candidates),
+            "candidate_outcomes": list(candidate_outcomes),
+        }
+
+    total = 0
+
+    def read_values(values: list[tuple[callout_detector.Detection, callout_detector.Detection]]) -> None:
+        nonlocal total
+        total += len(values)
+        batches = [values[:FIRST_BATCH_SIZE]] + [
+            values[start : start + PAGE_SCAN_RECOGNITION_BATCH_SIZE]
+            for start in range(FIRST_BATCH_SIZE, len(values), PAGE_SCAN_RECOGNITION_BATCH_SIZE)
+        ]
+        report(
+            stage="recognizing",
+            message=f"Reading {total} detected callouts",
+            percent=20 + int(50 * len(candidates) / max(total, 1)),
+            completed=len(candidates),
+            total=total,
+            candidate_count=total,
+            operation_label="Callout recognition",
+        )
+        for batch in batches:
+            if not batch:
+                continue
+            reads = pipeline._recognize_page_batch(
+                [callout_detector.upright_crop(detail, d) for d, _ in batch],
+                batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
+            )
+            for (_, detection), read in zip(batch, reads):
+                candidate = PageValueCandidate(text=str(read.get("text") or ""), bbox=detection.bbox())
+                candidates.append(candidate)
+                # Keep the detector's per-candidate filtering in reading order.
+                decision = evaluate_page_value(
+                    candidate,
+                    page_candidates=candidates,
+                    table_masks=table_masks,
+                    page_size=image.size,
+                )
+                text = candidate.text.strip()
+                state, reason = _state(text, decision)
+                rule_counts[decision.rule_name] = rule_counts.get(decision.rule_name, 0) + 1
+                if state == "review" and decision.rule_name == "no_numeric_component":
+                    text = ""
+                symbols = read.get("symbols_detected")
+                feature = classify_feature(text, symbols=symbols if isinstance(symbols, dict) else None)
+                region = {
+                    "candidate_id": f"Y{len(candidates):04d}",
+                    "bbox": detection.bbox(),
+                    "text": text,
+                    "confidence": float(read.get("confidence") or 0.0),
+                    "type": read.get("type"),
+                    "category": feature.category,
+                    "subtype": feature.subtype,
+                    "label": feature.label,
+                    "orientation": "vertical" if abs(detection.angle) > 45.0 else "horizontal",
+                    "rotation": 0 if detection.upright else detection.angle,
+                    "needs_review": state == "review",
+                    "recognized": bool(text),
+                    "agreement": read.get("agreement", 0.0),
+                    "engine": f"callout-detector+{read.get('engine', 'paddleocr')}",
+                    "symbols_detected": symbols,
+                    "detector_class": detection.class_name,
+                    "detector_score": round(detection.score, 3),
+                    "page_filter_rule": decision.rule_name,
+                    "page_filter_reason": decision.reason,
+                    "review_reason": reason if state == "review" else "",
+                }
+                if not detection.upright:
+                    region["oriented_box"] = detection.oriented_box()
+                if state == "eligible":
+                    regions.append(region)
+                elif state == "review":
+                    review_candidates.append(region)
+                candidate_outcomes.append(
+                    {
+                        "candidate_id": region["candidate_id"],
+                        "bbox": dict(region["bbox"]),
+                        "polygon": [list(point) for point in detection.corners()],
+                        "state": state,
+                        "text": text,
+                        "raw_text": str(read.get("raw_ocr") or read.get("text") or ""),
+                        "confidence": region["confidence"],
+                        "recognized": region["recognized"],
+                        "reason": reason,
+                        "rule": decision.rule_name,
+                        "type": region["type"],
+                        "category": region["category"],
+                        "subtype": region["subtype"],
+                        "label": region["label"],
+                        "orientation": region["orientation"],
+                        "rotation": float(region["rotation"]),
+                        "oriented_box": region.get("oriented_box"),
+                    }
+                )
+            report(
+                stage="recognizing",
+                message=f"Read {len(candidates)} of {total} detected callouts",
+                percent=20 + int(50 * len(candidates) / max(total, 1)),
+                completed=len(candidates),
+                total=total,
+                candidate_count=len(regions),
+                operation_label="Callout recognition",
+            )
+
+    if render_region is None:
+        read_values(found)
+    else:
+        # Still overlap zoom detection and recognition. On cancellation wait
+        # for this worker to finish so it cannot outlive its scan job.
+        with ThreadPoolExecutor(max_workers=1) as zoom_pool:
+            pending_zoom = zoom_pool.submit(
+                _zoomed_detections, render_region, image, page_layout, scope_bbox
+            )
+            try:
+                read_values(found)
+                report(
+                    stage="detecting",
+                    message="Looking closer at the drawing views",
+                    percent=70,
+                    completed=len(candidates),
+                    total=total,
+                    operation_label="Zoomed callout detection",
+                )
+                try:
+                    zoomed = pending_zoom.result()
+                except Exception:  # the page pass already has its boxes
+                    zoomed = []
+            finally:
+                pending_zoom.cancel()
+        # Only what the page missed: swapped for the page's boxes, the
+        # zoomed ones lost as many Docs values as they found. The zoomed pass
+        # returns near-twins of its own boxes (crankcase 0.5355 four times),
+        # and views overlap, so each one kept also blocks the rest.
+        added = []
+        for p in sorted(zoomed, key=lambda d: -d.score):
+            box = p.bbox()
+            if not any(_centre_inside(box, other) or _centre_inside(other, box) for other in page_boxes):
+                page_boxes.append(box)
+                added.append((p.scaled(1 / to_page), p))
+        added = prepared(added)
+        found += added
+        read_values(added)
+
+    report(
+        stage="notes",
+        message=f"Reading {len(note_boxes)} detected notes",
+        percent=80,
+        completed=0,
+        total=1,
+        operation_label="Drawing note OCR",
+    )
+    page_area = float(image.width) * float(image.height)
+    for detail_box, _ in note_boxes:
+        notes_region = _read_note(
+            pipeline, detail, detail_box, to_page, [page.bbox() for _, page in found]
+        )
+        if notes_region is None or not _inside_border(notes_region["bbox"], page_layout.border):
+            continue
+        box = notes_region["bbox"]
+        if box["width"] * box["height"] <= NOTES_MAX_PAGE_FRACTION * page_area:
+            regions = [r for r in regions if not _centre_inside(r["bbox"], box)]
+            review_candidates = [r for r in review_candidates if not _centre_inside(r["bbox"], box)]
+        regions.append(notes_region)
+
+    if read_frames:
+        from gdt_pipeline import absorb_frames, attach_adjacent_text, drop_frames_inside_text
+
+        report(
+            stage="gdt",
+            message="Reading feature control frames",
+            percent=90,
+            completed=0,
+            total=1,
+            operation_label="Feature control frames",
+        )
+        frames = [
+            frame
+            for frame in pipeline._frame_regions(image, boxes=frame_boxes)
+            if _inside_border(frame["bbox"], page_layout.border)
+            and (scope_bbox is None or bbox_intersects_scope(frame["bbox"], scope_bbox))
+        ]
+        frames = drop_frames_inside_text(frames, [o["bbox"] for o in candidate_outcomes])
+        if frames:
+            attach_adjacent_text(
+                frames,
+                [(o["text"], o["bbox"]) for o in candidate_outcomes if o["text"]],
+            )
+            regions, review_candidates, _delta = absorb_frames(regions, review_candidates, frames)
+
+    result = snapshot()
+    report(
+        stage="finalizing",
+        message=(
+            f"Prepared {result['eligible_count']} balloons from {result['detected_count']} "
+            f"detected: {result['excluded_count']} excluded, {result['review_count']} review"
+        ),
+        percent=99,
+        completed=result["detected_count"],
+        total=result["detected_count"],
+        candidate_count=result["eligible_count"],
+        operation_label=f"{scope_kind.title()} scan complete",
+    )
+    return result
