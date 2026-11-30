@@ -98,6 +98,10 @@ def _decode_symbols(char: str, font: str) -> str:
     # An embedded subset is named "ADSINV+AIGDT": the six-letter tag before
     # the "+" is per file, the face after it is what the glyph codes follow.
     if font.rpartition("+")[2] in SYMBOL_FONTS:
+        # Symbol fonts may also map their codes into the private-use block
+        # at U+F000: "\uf06e" is the "n" (Ø).
+        if len(char) == 1 and 0xF020 <= ord(char) <= 0xF0FF:
+            char = chr(ord(char) - 0xF000)
         return SYMBOL_GLYPHS.get(char, char)
     return CONTROL_GLYPHS.get(char, char)
 
@@ -661,6 +665,30 @@ def _reading_order(members: list[TextRun]) -> list[TextRun]:
     return ordered
 
 
+_LIMIT_RE = re.compile(r"^\d*\.\d+")
+
+
+def _stacked_limits(upper: TextRun, lower: TextRun, value_size: float) -> bool:
+    """Whether two runs are a limit dimension's maximum over its minimum.
+
+    Both are unsigned decimals set at the callout's full size, left-aligned
+    one under the other, and the upper is the larger. The lower run may carry
+    the callout's note after it (".498 (AS HEADED,").
+    """
+
+    top = _LIMIT_RE.match(upper.text.strip())
+    bottom = _LIMIT_RE.match(lower.text.strip())
+    if top is None or bottom is None or top.group() != upper.text.strip():
+        return False
+    return (
+        upper.size >= 0.8 * value_size
+        and lower.size >= 0.8 * value_size
+        and lower.ly > upper.ly
+        and abs(lower.lx - upper.lx) < upper.size
+        and float(top.group()) > float(bottom.group())
+    )
+
+
 def _join_runs(ordered: list[TextRun], line: float) -> str:
     """
     Join a callout's runs, inserting a space only where the drawing has one.
@@ -675,6 +703,10 @@ def _join_runs(ordered: list[TextRun], line: float) -> str:
         gap = run.lx - (previous.lx + previous.lw)
         if same_line and gap < 0.25 * line:
             separator = ""
+        elif not same_line and _stacked_limits(previous, run, value_size):
+            # A maximum written over its minimum (".501" over ".498"), the
+            # same "upper/lower" form a stacked deviation takes.
+            separator = "/"
         elif (
             not same_line
             # Both are deviations rather than the value they qualify, which

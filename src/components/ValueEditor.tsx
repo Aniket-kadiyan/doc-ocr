@@ -3,7 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import { classifyDimension } from "@/lib/dimensionClassifier";
 import { relabelForEdit } from "@/lib/labelRules";
-import { SPECIAL_SYMBOLS, deriveRange } from "@/lib/valueFields";
+import {
+  SPECIAL_SYMBOLS,
+  deriveRange,
+  limitValues,
+  type LimitValues,
+} from "@/lib/valueFields";
+import { ToleranceFields } from "@/components/ToleranceFields";
 import { TOOL_OPTIONS, type Annotation } from "@/types/annotation";
 
 interface ValueEditorProps {
@@ -11,6 +17,14 @@ interface ValueEditorProps {
   onUpdate: (id: string, patch: Partial<Annotation>) => void;
   onDelete: (id: string) => void;
   onClose: () => void;
+}
+
+/** The limits a balloon was saved with, else those its value is written as. */
+function savedLimits(annotation: Annotation): LimitValues | null {
+  if (annotation.min != null && annotation.max != null) {
+    return { min: annotation.min, max: annotation.max };
+  }
+  return limitValues(annotation.value);
 }
 
 /** Edit one ballooned value and its optional checksheet metadata. */
@@ -22,6 +36,9 @@ export function ValueEditor({
 }: ValueEditorProps) {
   const [value, setValue] = useState(annotation.value);
   const [range, setRange] = useState(annotation.range ?? "");
+  const [limits, setLimits] = useState<LimitValues | null>(
+    savedLimits(annotation)
+  );
   const [label, setLabel] = useState(annotation.label ?? "");
   const [method, setMethod] = useState(annotation.method ?? "");
   const [tool, setTool] = useState(annotation.tool ?? "");
@@ -31,6 +48,7 @@ export function ValueEditor({
   useEffect(() => {
     setValue(annotation.value);
     setRange(annotation.range ?? deriveRange(annotation.value));
+    setLimits(savedLimits(annotation));
     setLabel(annotation.label ?? "");
     setMethod(annotation.method ?? "");
     setTool(annotation.tool ?? "");
@@ -51,6 +69,7 @@ export function ValueEditor({
   const updateValue = (nextValue: string) => {
     setValue(nextValue);
     setRange(deriveRange(nextValue));
+    setLimits(limitValues(nextValue));
   };
 
   const insertSymbol = (symbol: string) => {
@@ -83,7 +102,9 @@ export function ValueEditor({
       type: relabelled.type ?? (cleanValue === annotation.value.trim()
         ? annotation.type
         : classifyDimension(cleanValue)),
-      range: range.trim() || undefined,
+      range: limits ? undefined : range.trim() || undefined,
+      min: limits?.min.trim() || undefined,
+      max: limits?.max.trim() || undefined,
       label: relabelled.label,
       method: method.trim() || undefined,
       tool: tool || undefined,
@@ -141,18 +162,12 @@ export function ValueEditor({
             </div>
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
-              Tolerance
-            </label>
-            <input
-              type="text"
-              value={range}
-              onChange={(event) => setRange(event.target.value)}
-              placeholder="e.g. ±0.10 or +0.10, -0.20"
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-            />
-          </div>
+          <ToleranceFields
+            range={range}
+            onRangeChange={setRange}
+            limits={limits}
+            onLimitsChange={setLimits}
+          />
 
           <div>
             <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">

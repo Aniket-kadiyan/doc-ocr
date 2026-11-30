@@ -119,6 +119,10 @@ export interface Annotation {
   /** Editable tolerance; numeric values default to "0" and embedded ± values
    * are normalized to "+x, -x". */
   range?: string;
+  /** A limit dimension's own bounds (".501/.498" → max "0.501", min
+   * "0.498"); set instead of {@link range}, which a limit does not have. */
+  min?: string;
+  max?: string;
   /** Legacy browser-based inspector readings retained for older projects and
    * values-only CSV/JSON exports. Internal checksheet runs use backend storage. */
   extras?: Record<string, string>;

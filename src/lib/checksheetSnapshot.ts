@@ -1,6 +1,6 @@
 import type { ProjectRecord } from "@/lib/db";
 import { PDF_RENDER_SCALE } from "@/lib/pdfLoader";
-import { toleranceForExport, valueAnnotations } from "@/lib/project";
+import { limitsForExport, toleranceForExport, valueAnnotations } from "@/lib/project";
 import { buildReferenceValueRows } from "@/lib/referenceValues";
 import type { Annotation } from "@/types/annotation";
 import type { ScanCandidate } from "@/types/scanCandidate";
@@ -28,6 +28,14 @@ interface BuildChecksheetSnapshotArgs {
   referenceTables?: readonly PageReferenceTable[];
   scanCandidates?: ScanCandidate[];
   balloonStyle?: BalloonStyleSelection;
+}
+
+/** A limit dimension carries its bounds as "min~max", the absolute range form
+ * the checksheet reads; every other value its tolerance. */
+function snapshotTolerance(annotation: Annotation): string {
+  const [min, max] = limitsForExport(annotation);
+  if (min && max) return `${min}~${max}`;
+  return toleranceForExport(annotation.range, annotation.value);
 }
 
 export interface ChecksheetCreationSnapshot {
@@ -89,7 +97,7 @@ export function buildChecksheetCreationSnapshot({
     rotation: annotation.rotation,
     label: annotation.label ?? "",
     specification: annotation.value,
-    tolerance: toleranceForExport(annotation.range, annotation.value),
+    tolerance: snapshotTolerance(annotation),
     method: annotation.method ?? "",
     tool: annotation.tool ?? "",
     dimension_type: annotation.type,

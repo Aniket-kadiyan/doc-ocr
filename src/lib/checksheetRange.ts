@@ -88,15 +88,14 @@ function parseTolerance(
     return { lower: value, upper: value };
   }
 
+  // "+0.1, -0.2", or both deviations on one side: "-0.012, -0.034".
   const asymmetric = new RegExp(
-    `^\\+\\s*(${UNSIGNED_NUMBER})\\s*°?\\s*,?\\s*` +
-      `-\\s*(${UNSIGNED_NUMBER})\\s*°?$`
+    `^(${SIGNED_NUMBER})\\s*°?\\s*,?\\s*(${SIGNED_NUMBER})\\s*°?$`
   ).exec(text);
-  if (asymmetric) {
-    return {
-      lower: Number(asymmetric[2]),
-      upper: Number(asymmetric[1]),
-    };
+  if (asymmetric && /^[+-]/.test(asymmetric[1]) && /^[+-]/.test(asymmetric[2])) {
+    const upper = Number(asymmetric[1]);
+    const lower = Number(asymmetric[2]);
+    if (upper >= lower) return { lower: -lower, upper };
   }
 
   return null;
@@ -154,6 +153,12 @@ export function checksheetNumericRange(
   specification: string,
   tolerance: string
 ): ChecksheetNumericRange | null {
+  // A limit dimension's own bounds: "0.498~0.501".
+  const limits = new RegExp(
+    `^(${SIGNED_NUMBER})\\s*~\\s*(${SIGNED_NUMBER})$`
+  ).exec(normalizeEngineeringText(tolerance));
+  if (limits) return { min: Number(limits[1]), max: Number(limits[2]) };
+
   const nominal = checksheetNominalValue(specification);
   const parsedTolerance = parseTolerance(tolerance);
   if (nominal != null && parsedTolerance) {

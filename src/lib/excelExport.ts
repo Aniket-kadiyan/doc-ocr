@@ -114,7 +114,7 @@ function setTableColumnWidths(
   worksheet: ExcelJS.Worksheet,
   partCount: number
 ) {
-  const widths = [8, 22, 18, 16, ...Array(partCount).fill(12), 18, 20];
+  const widths = [8, 22, 18, 16, 10, 10, ...Array(partCount).fill(12), 18, 20];
   widths.forEach((width, index) => {
     worksheet.getColumn(index + 1).width = width;
   });
@@ -395,6 +395,8 @@ export async function buildInspectionWorkbook(args: {
       String(nextNumber + index),
       reference.label,
       reference.value,
+      "",
+      "",
       "",
       ...partColumns.map(() => ""),
       "",

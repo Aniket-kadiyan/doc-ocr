@@ -4596,10 +4596,11 @@ class OcrPipeline:
         """
         from image_preprocess import cad_ink_to_gray
         from segment_quality import is_segment_worthy
-        from stacked_tolerance import stacked_deviation_text
+        from stacked_tolerance import stacked_deviation_text, stacked_limit_text
 
         parts = self._paddle_det_boxes(cad_ink_to_gray(crop).convert("RGB"))
-        raw = stacked_deviation_text(parts)
+        # Or a limit dimension: its maximum written over its minimum.
+        raw = stacked_deviation_text(parts) or stacked_limit_text(parts)
         if not raw:
             return None
         symbols = DetectedSymbols(**(res.get("symbols_detected") or {}))

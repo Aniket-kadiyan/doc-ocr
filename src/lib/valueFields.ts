@@ -84,18 +84,25 @@ function angularToleranceDegrees(text: string): number | null {
 /** Convert a stacked deviation pair at the end of a value into Range form. */
 export function stackedDeviationRange(value: string): string {
   const pair = new RegExp(
-    `([+-]?)\\s*(${TOLERANCE_NUMBER})\\s*°?\\s*/\\s*` +
+    `([+-]?)\\s*(${TOLERANCE_NUMBER})\\s*°?\\s*(/?)\\s*` +
       `([+-]?)\\s*(${TOLERANCE_NUMBER})\\s*°?\\s*$`
   ).exec(value);
   if (!pair || pair.index == null) return "";
   if (!/\d\s*°?\s*$/.test(value.slice(0, pair.index))) return "";
+  const [, upperSign, upperText, slash, lowerSign, lowerText] = pair;
+  // Without the slash only a signed lower deviation marks a stack.
+  if (!slash && !lowerSign) return "";
 
-  const upper = Number(pair[2]);
-  const lower = Number(pair[4]);
+  const upper = Number(upperText);
+  const lower = Number(lowerText);
   // An unsigned non-zero upper value is a fraction, not a deviation.
-  if (pair[1] !== "+" && upper !== 0) return "";
-  if (pair[3] === "+" && lower !== 0) return "";
-  return `+${formatTolerance(upper)}, -${formatTolerance(lower)}`;
+  if (!upperSign && upper !== 0) return "";
+  // Both deviations may sit on one side of nominal ("Ø100 -0.012/-0.034").
+  const upperValue = upperSign === "-" ? -upper : upper;
+  const lowerValue = lowerSign === "+" ? lower : -lower;
+  if (upperValue < lowerValue) return "";
+  return `${upperValue < 0 ? "-" : "+"}${formatTolerance(upper)}, ` +
+    `${lowerValue > 0 ? "+" : "-"}${formatTolerance(lower)}`;
 }
 
 /** Convert one deviation after a nominal into a zero-sided Range value. */
@@ -157,10 +164,35 @@ export function hasToleranceIntent(value: string): boolean {
  * - a numeric value without an explicit tolerance defaults to zero;
  * - malformed/incomplete tolerance intent stays empty so export validation can
  *   block it rather than silently treating it as zero;
- * - with European decimals on, "78,9 ±0,1" reads as 78.9 and gives "+0.1, -0.1".
+ * - with European decimals on, "78,9 ±0,1" reads as 78.9 and gives "+0.1, -0.1";
+ * - a limit dimension (".501/.498") has Min/Max instead, and no tolerance.
  */
 export function deriveRange(rawValue: string): string {
+  if (limitValues(rawValue)) return "";
   return deriveDecimalRange(pointDecimals(rawValue));
+}
+
+export interface LimitValues {
+  min: string;
+  max: string;
+}
+
+/**
+ * Read a limit dimension, or null: the maximum written over the minimum and
+ * published as "Ø.501/.498" or "66.16/65.41". Both are unsigned decimals and
+ * the first is the larger, so "3/8" (a fraction) and "+0.2/0.1" (stacked
+ * deviations) are not limits. A note may follow: "Ø.501/.498 (AS HEADED,".
+ */
+export function limitValues(rawValue: string): LimitValues | null {
+  const text = pointDecimals(rawValue.trim());
+  const match = /(?:^|[^\d.+\-±])(\d*\.\d+)\s*\/\s*(\d*\.\d+)\s*(?:\(.*)?$/.exec(
+    text
+  );
+  if (!match) return null;
+  const [max, min] = [match[1], match[2]].map((n) =>
+    n.startsWith(".") ? `0${n}` : n
+  );
+  return Number(max) > Number(min) ? { min, max } : null;
 }
 
 function deriveDecimalRange(rawValue: string): string {

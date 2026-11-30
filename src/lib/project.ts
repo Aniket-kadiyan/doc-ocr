@@ -4,7 +4,7 @@ import { collectNotePoints } from "@/lib/notes";
 import { getTitleKeywords } from "@/lib/titleKeywords";
 import { titleFieldFor } from "@/lib/labelRules";
 import { renumberValueAnnotations } from "@/lib/annotationNumbers";
-import { deriveRange, pointDecimals } from "@/lib/valueFields";
+import { deriveRange, limitValues, pointDecimals } from "@/lib/valueFields";
 import {
   normalizeDocumentMetadata,
   type DocumentMetadata,
@@ -46,6 +46,9 @@ export interface VerificationItem {
   method: string;
   tool: string;
   range: string;
+  /** A limit dimension's bounds; empty for a toleranced value. */
+  min: string;
+  max: string;
   /** id of the mapped label annotation (dimensions only). */
   labelId: string;
   page: number;
@@ -73,6 +76,20 @@ export interface VerificationPayload {
   items: VerificationItem[];
   /** Present when the user supplied a part count for inspection. */
   sheet?: InspectionSheet;
+}
+
+/** A limit dimension's Min and Max for export: as saved, else as written in
+ * its value; empty for every other value. */
+export function limitsForExport(a: Annotation): [string, string] {
+  if (a.min != null && a.max != null) return [a.min, a.max];
+  const limits = limitValues(a.value);
+  return limits ? [limits.min, limits.max] : ["", ""];
+}
+
+/** The Tolerance cell: empty for a limit dimension, whose Min and Max stand
+ * in for it. */
+function exportedTolerance(a: Annotation): string {
+  return limitsForExport(a)[0] ? "" : toleranceForExport(a.range, a.value);
 }
 
 /** Combine a dimension's value with its ± range, e.g. `5.27 +0.50, -0.50`. */
@@ -174,7 +191,7 @@ export function valueAnnotations(annotations: Annotation[]): Annotation[] {
   );
 }
 
-/** Build the inspection table. Columns: S.no, Label, Value, Tolerance, then any
+/** Build the inspection table. Columns: S.no, Label, Value, Tolerance, Min, Max, then any
  * inspector-filled `extraColumns` (left blank), then Method and Tool. One row
  * per value (dimension). */
 export function buildInspectionSheet(
@@ -187,6 +204,8 @@ export function buildInspectionSheet(
     "Label",
     "Value",
     "Tolerance",
+    "Min",
+    "Max",
     ...extraColumns,
     "Method",
     "Tool",
@@ -197,7 +216,8 @@ export function buildInspectionSheet(
       String(a.number),
       oneLine(a.label ?? ""),
       oneLine(a.value),
-      toleranceForExport(a.range, a.value),
+      exportedTolerance(a),
+      ...limitsForExport(a),
       ...extraColumns.map((col) => a.extras?.[col] ?? ""),
       a.method ?? "",
       a.tool ?? "",
@@ -212,6 +232,8 @@ export function buildInspectionSheet(
       String(nextNumber + index),
       reference.label,
       reference.value,
+      "",
+      "",
       "",
       ...extraColumns.map(() => ""),
       "",
@@ -348,6 +370,8 @@ export function buildVerificationPayload(
     method: "",
     tool: "",
     range: "",
+    min: "",
+    max: "",
     labelId: "",
     page: reference.page,
     confidence: Math.max(0, ...reference.markers.map((marker) => marker.score)),
@@ -369,7 +393,9 @@ export function buildVerificationPayload(
         kind: "dimension" as const,
         method: a.method ?? "",
         tool: a.tool ?? "",
-        range: toleranceForExport(a.range, a.value),
+        range: exportedTolerance(a),
+        min: limitsForExport(a)[0],
+        max: limitsForExport(a)[1],
         labelId: "",
         page: a.page,
         confidence: a.confidence,

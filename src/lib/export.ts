@@ -1,6 +1,7 @@
 import type { Annotation } from "@/types/annotation";
 import {
   buildInspectionSheet,
+  limitsForExport,
   toleranceForExport,
   type InspectionSheet,
 } from "@/lib/project";
@@ -17,8 +18,21 @@ import type { PageReferenceTable } from "@/types/referencePoint";
 
 const TOLERANCE_NUMBER = String.raw`(?:\d+(?:\.\d+)?|\.\d+)`;
 const VALID_TOLERANCE = new RegExp(
-  String.raw`^(?:${TOLERANCE_NUMBER}|±\s*${TOLERANCE_NUMBER}|\+\s*${TOLERANCE_NUMBER}\s*,?\s*-\s*${TOLERANCE_NUMBER})$`
+  String.raw`^(?:${TOLERANCE_NUMBER}|±\s*${TOLERANCE_NUMBER}|[+-]\s*${TOLERANCE_NUMBER}\s*,?\s*[+-]\s*${TOLERANCE_NUMBER})$`
 );
+
+const SIGNED_PAIR = new RegExp(
+  String.raw`^([+-]\s*${TOLERANCE_NUMBER})\s*,?\s*([+-]\s*${TOLERANCE_NUMBER})$`
+);
+
+/** A signed pair may sit on one side of nominal, but upper must not be below lower. */
+function isValidTolerance(tolerance: string): boolean {
+  if (!VALID_TOLERANCE.test(tolerance)) return false;
+  const pair = SIGNED_PAIR.exec(tolerance);
+  if (!pair) return true;
+  const limit = (text: string) => Number(text.replace(/\s+/g, ""));
+  return limit(pair[1]) >= limit(pair[2]);
+}
 
 /**
  * Return dimensions containing tolerance-like text that cannot be interpreted.
@@ -31,11 +45,18 @@ export function findMalformedToleranceAnnotations(
   return annotations.filter((annotation) => {
     if ((annotation.kind ?? "dimension") !== "dimension") return false;
 
+    // A limit dimension has Min and Max instead of a tolerance.
+    const limits = limitsForExport(annotation);
+    if (limits[0] || limits[1]) {
+      const [min, max] = limits.map((limit) => pointDecimals(limit.trim()));
+      return !(min && max && Number(min) <= Number(max));
+    }
+
     const tolerance = toleranceForExport(
       annotation.range,
       annotation.value
     ).trim();
-    if (tolerance) return !VALID_TOLERANCE.test(pointDecimals(tolerance));
+    if (tolerance) return !isValidTolerance(pointDecimals(tolerance));
 
     return deriveRange(annotation.value) === "" &&
       hasToleranceIntent(annotation.value);

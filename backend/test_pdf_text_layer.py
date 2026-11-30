@@ -405,6 +405,23 @@ def test_a_value_still_takes_the_deviations_stacked_under_it():
     assert groups[0]["text"] == "70 +0.2"
 
 
+def test_a_maximum_over_its_minimum_is_one_limit_value():
+    # EM-213009: ".120" over ".110", and ".501" over ".498" with the note
+    # after the minimum.
+    groups = group_runs(
+        [run(".120", 1093, 1201, 118, 47.5, size=3.47), run(".110", 1093, 1260, 118, 47.5, size=3.47)],
+        PAGE,
+    )
+    assert [g["text"] for g in groups] == [".120/.110"]
+
+
+def test_a_symbol_font_glyph_in_the_private_use_block_is_decoded():
+    from pdf_text_layer import _decode_symbols
+
+    assert _decode_symbols("\uf06e", "MBFPBM+AIGDT") == "Ø"
+    assert _decode_symbols("\uf06e", "ArialMT") == "\uf06e"
+
+
 def test_two_note_numbers_in_a_column_are_not_stacked_into_a_value():
     # "2." over "3." down the margin of a note list. Each is a lone digit,
     # and nothing a deviation could qualify sits above either.

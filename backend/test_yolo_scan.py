@@ -97,6 +97,36 @@ def test_a_rejected_read_is_re_read_as_a_value_with_stacked_deviations(monkeypat
     assert [r["text"] for r in result["review_candidates"]] == ["0.50.0"]
 
 
+def test_a_glued_deviation_pair_is_re_read_even_when_accepted(monkeypatch) -> None:
+    _detections(monkeypatch, _box(40, 40), _box(200, 41), _box(300, 42))
+    # "Ø100" with -0,012 over -0,034 flattens to one long deviation.
+    pipeline = _Pipeline({40: "Ø100-0,01208", 41: "1+0.0005", 42: "Ø100 -0,012/-0,034"})
+    pipeline.stacked = {40: "Ø100-0,012/-0,034", 41: "1+0.0005"}
+
+    result = yolo_scan.scan_with_detector(
+        pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT, european_decimals=True
+    )
+
+    # A real fine deviation that re-reads without a pair stays as read.
+    assert [r["text"] for r in result["regions"]] == [
+        "Ø100-0.012/-0.034", "1+0.0005", "Ø100 -0.012/-0.034"
+    ]
+    assert [r["label"] for r in result["regions"]][::2] == ["Diameter", "Diameter"]
+
+
+def test_a_number_too_long_for_its_crop_is_re_read_as_stacked_limits(monkeypatch) -> None:
+    tall = Detection("dimension", 0.9, cx=40, cy=50, width=40, height=30, angle=0.0)
+    wide = Detection("dimension", 0.9, cx=200, cy=50, width=120, height=12, angle=0.0)
+    _detections(monkeypatch, tall, wide)
+    # "66.16" over "65.41" reads flat as one number; a one-line read is kept.
+    pipeline = _Pipeline({40: "66.161", 120: "66.161"})
+    pipeline.stacked = {40: "66.16/65.41", 120: "66.16/65.41"}
+
+    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT)
+
+    assert [r["text"] for r in result["regions"]] == ["66.16/65.41", "66.161"]
+
+
 def test_a_dropped_diameter_is_restored_only_on_slashed_ring_evidence(monkeypatch) -> None:
     _detections(monkeypatch, _box(40, 40), _box(200, 41), _box(300, 42))
     pipeline = _Pipeline({40: "05,27*0.01", 41: "30-0.01", 42: "0.75±0.01"})

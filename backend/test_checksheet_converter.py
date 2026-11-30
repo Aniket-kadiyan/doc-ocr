@@ -92,6 +92,23 @@ def test_comma_decimals_parse_as_decimal_points() -> None:
     assert parse_range("78,9±0,1", "") == {"min": 78.8, "max": 79}
 
 
+def test_both_deviations_on_one_side_of_nominal() -> None:
+    assert parse_range("Ø100", "-0.012, -0.034") == {"min": 99.966, "max": 99.988}
+    assert parse_range("Ø8", "+0.2, +0.1") == {"min": 8.1, "max": 8.2}
+
+
+def test_a_limit_value_takes_its_range_from_min_and_max() -> None:
+    source = {
+        "data": [
+            {"S.no": "1", "Label": "", "Value": "Ø.501/.498", "Tolerance": "",
+             "Min": "0.498", "Max": "0.501", "part1": "", "Method": "", "Tool": ""},
+        ],
+        "extra_columns": ["part1"],
+    }
+    text = json.dumps(convert_ts2_json_to_checksheet(source, template_id="t", template_name="t"))
+    assert '"min": 0.498' in text and '"max": 0.501' in text
+
+
 def test_angle_ranges_preserve_valid_dms_and_fallback_safely() -> None:
     assert parse_range("90°", "") == {"min": 90, "max": 90}
     assert parse_range("45.5°", "") == {"min": 45.5, "max": 45.5}

@@ -273,6 +273,18 @@ def parse_tolerance_text(tolerance_text: str) -> tuple[float, float] | None:
         lower_tolerance = float(asymmetric_match.group(2))
         return lower_tolerance, upper_tolerance
 
+    # Both deviations on one side of nominal: "-0.012, -0.034".
+    same_side_match = re.fullmatch(
+        rf"([+-]\s*{_TOLERANCE_NUMBER})\s*°?\s*,?\s*"
+        rf"([+-]\s*{_TOLERANCE_NUMBER})\s*°?",
+        text,
+    )
+    if same_side_match:
+        upper = float(same_side_match.group(1).replace(" ", ""))
+        lower = float(same_side_match.group(2).replace(" ", ""))
+        if upper >= lower:
+            return -lower, upper
+
     raise ValueError(
         f"Malformed tolerance expression: {text!r}. "
         "Use a number, ±x, or +x -y."
@@ -365,6 +377,18 @@ def parse_range_from_value_text(value_text: str) -> dict[str, int | float] | Non
         )
 
     return None
+
+
+def parse_limits(minimum: Any, maximum: Any) -> dict[str, int | float] | None:
+    """A limit dimension's own Min and Max columns, when both are numbers."""
+    try:
+        low = float(_COMMA_DECIMAL.sub(".", str(minimum or "").strip()))
+        high = float(_COMMA_DECIMAL.sub(".", str(maximum or "").strip()))
+    except ValueError:
+        return None
+    if low > high:
+        return None
+    return {"min": round_for_json(low), "max": round_for_json(high)}
 
 
 def parse_range(
@@ -617,7 +641,7 @@ def build_data_row(
 
     row_id = make_safe_id_part(serial_number)
     part_width = WIDTH_PARTS_TOTAL / max(len(extra_columns), 1)
-    range_obj = parse_range(
+    range_obj = parse_limits(row.get("Min", ""), row.get("Max", "")) or parse_range(
         value_text=str(value or ""),
         tolerance_text=str(tolerance or ""),
     )
