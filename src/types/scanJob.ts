@@ -52,6 +52,8 @@ export interface ScanDebugOverlay {
   pageHeight: number;
   scopeKind: ScanScopeKind;
   tableMasks: BBox[];
+  /** Hidden balloons whited out before the detector ran. */
+  hiddenMasks: BBox[];
   panels: ScanOverlayPanel[];
   overlaps: BBox[];
   candidates: ScanOverlayCandidate[];

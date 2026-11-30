@@ -78,6 +78,26 @@ export function ScanDebugOverlay({
         />
       ))}
 
+      {overlay.hiddenMasks.map((bbox, index) => (
+        <Group key={`scan-hidden-${index}`}>
+          <Rect
+            {...bbox}
+            fill="#ffffff"
+            stroke="#9333ea"
+            strokeWidth={2 / safeScale}
+            dash={[6 / safeScale, 4 / safeScale]}
+            opacity={0.9}
+          />
+          <Text
+            x={bbox.x}
+            y={bbox.y - 14 / safeScale}
+            text="hidden → YOLO"
+            fontSize={11 / safeScale}
+            fill="#9333ea"
+          />
+        </Group>
+      ))}
+
       {overlay.panels.map((panel) => {
         const color = panelColor[panel.state];
         const active = panel.state === "active";

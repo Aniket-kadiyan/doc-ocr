@@ -22,6 +22,7 @@ import {
   isOcrDebugDumpForce,
 } from "@/lib/ocrDebugDump";
 import {
+  isEuropeanDecimalsEnabled,
   isGdtScanEnabled,
   isSlantedScanEnabled,
 } from "@/lib/scanSettings";
@@ -41,6 +42,7 @@ interface ApiScanOverlay {
   page_height?: number;
   scope_kind?: ScanScopeKind;
   table_masks?: BBox[];
+  hidden_masks?: BBox[];
   panels?: Array<
     BBox & {
       id?: string;
@@ -108,6 +110,8 @@ export interface RunScanJobOptions {
   scopeKind: ScanScopeKind;
   displayScale?: number;
   existingValueBoxes?: BBox[];
+  /** Hidden balloons, whited out in every image the detector sees. */
+  hiddenValueBoxes?: BBox[];
   onProgress?: (progress: ScanProgress) => void;
 }
 
@@ -181,6 +185,7 @@ function toDebugOverlay(
     pageHeight: toViewer(overlay.page_height ?? 0),
     scopeKind: overlay.scope_kind ?? "page",
     tableMasks: (overlay.table_masks ?? []).map(boxToViewer),
+    hiddenMasks: (overlay.hidden_masks ?? []).map(boxToViewer),
     panels: (overlay.panels ?? []).map((panel, index) => ({
       ...boxToViewer(panel),
       id: panel.id ?? `P${index + 1}`,
@@ -329,6 +334,7 @@ export async function runScanJob({
   scopeKind,
   displayScale = 1,
   existingValueBoxes = [],
+  hiddenValueBoxes = [],
   onProgress,
 }: RunScanJobOptions): Promise<ScanJobResult> {
   const blob = await new Promise<Blob>((resolve, reject) => {
@@ -348,6 +354,7 @@ export async function runScanJob({
   form.append("page", String(page));
   form.append("gdt", String(isGdtScanEnabled()));
   form.append("slanted", String(isSlantedScanEnabled()));
+  form.append("european_decimals", String(isEuropeanDecimalsEnabled()));
   // The uploaded image is the crop taken at displayScale, so everything
   // describing it has to be in those same pixels. The scope and the existing
   // balloons arrive in viewer units; sending them unscaled while scanning a
@@ -359,16 +366,19 @@ export async function runScanJob({
   form.append("scope_y", String(toCropPixels(bbox.y)));
   form.append("scope_width", String(toCropPixels(bbox.width)));
   form.append("scope_height", String(toCropPixels(bbox.height)));
+  const toCropBox = (box: BBox) => ({
+    x: toCropPixels(box.x),
+    y: toCropPixels(box.y),
+    width: toCropPixels(box.width),
+    height: toCropPixels(box.height),
+  });
   form.append(
     "existing_value_boxes",
-    JSON.stringify(
-      existingValueBoxes.map((box) => ({
-        x: toCropPixels(box.x),
-        y: toCropPixels(box.y),
-        width: toCropPixels(box.width),
-        height: toCropPixels(box.height),
-      }))
-    )
+    JSON.stringify(existingValueBoxes.map(toCropBox))
+  );
+  form.append(
+    "hidden_value_boxes",
+    JSON.stringify(hiddenValueBoxes.map(toCropBox))
   );
 
   const baseUrl = getOcrApiUrl();

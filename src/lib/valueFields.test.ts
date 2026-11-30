@@ -6,6 +6,8 @@ import {
 import { findMalformedToleranceAnnotations } from "@/lib/export";
 import { toleranceForExport } from "@/lib/project";
 import { setEuropeanDecimalsEnabled } from "@/lib/scanSettings";
+import { annotationsFromRegions } from "@/lib/scanAnnotations";
+import type { SegmentRegion } from "@/lib/paddleOcrClient";
 import { makeAnnotation } from "@/test/annotationFixture";
 import {
   deriveRange,
@@ -84,13 +86,14 @@ describe("singleDeviationRange", () => {
 describe("European decimals", () => {
   afterEach(() => setEuropeanDecimalsEnabled(false));
 
-  it("reads comma decimals and writes the tolerance with commas", () => {
+  it("reads comma decimals and writes the tolerance with points", () => {
     setEuropeanDecimalsEnabled(true);
     expect(deriveRange("78,9")).toBe("0");
-    expect(deriveRange("78,9 ±0,1")).toBe("+0,1, -0,1");
-    expect(deriveRange("45,25 +0,1 -0,05")).toBe("+0,1, -0,05");
-    expect(deriveRange("12,5 +0,2/-0,1")).toBe("+0,2, -0,1");
-    expect(toleranceForExport("+0,1", "78,9")).toBe("+0,1, -0");
+    expect(deriveRange("78,9 ±0,1")).toBe("+0.1, -0.1");
+    expect(deriveRange("45,25 +0,1 -0,05")).toBe("+0.1, -0.05");
+    expect(deriveRange("12,5 +0,2/-0,1")).toBe("+0.2, -0.1");
+    expect(deriveRange("Ø3,86 +0,01/0")).toBe("+0.01, -0");
+    expect(toleranceForExport("+0,1", "78,9")).toBe("+0.1, -0");
     expect(
       findMalformedToleranceAnnotations([
         makeAnnotation({ value: "78,9 ±0,1", range: "+0,1, -0,1" }),
@@ -104,6 +107,23 @@ describe("European decimals", () => {
     expect(range?.min).toBeCloseTo(78.8);
     expect(range?.max).toBeCloseTo(79);
     expect(parseChecksheetReading("78,85")).toBe(78.85);
+  });
+
+  it("stores scanned comma values with decimal points", () => {
+    setEuropeanDecimalsEnabled(true);
+    const [annotation] = annotationsFromRegions(
+      [
+        {
+          text: "Ø3,86 +0,01/0",
+          confidence: 0.9,
+          valueBox: { x: 0, y: 0, width: 10, height: 5 },
+        } as SegmentRegion,
+      ],
+      1,
+      1
+    );
+    expect(annotation.value).toBe("Ø3.86 +0.01/0");
+    expect(annotation.range).toBe("+0.01, -0");
   });
 
   it("leaves comma tolerances unresolved when the setting is off", () => {

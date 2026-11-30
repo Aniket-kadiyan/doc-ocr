@@ -12,13 +12,6 @@ export function pointDecimals(text: string): string {
     : text;
 }
 
-/** With European decimals on, write a parsed "0.1" back as "0,1". */
-export function localDecimals(text: string): string {
-  return isEuropeanDecimalsEnabled()
-    ? text.replace(/(?<=\d)\.(?=\d)/g, ",")
-    : text;
-}
-
 /** Engineering/GD&T symbols often missed by OCR — click to insert into the value. */
 export const SPECIAL_SYMBOLS: { ch: string; title: string }[] = [
   { ch: "Ø", title: "Diameter" },
@@ -164,10 +157,10 @@ export function hasToleranceIntent(value: string): boolean {
  * - a numeric value without an explicit tolerance defaults to zero;
  * - malformed/incomplete tolerance intent stays empty so export validation can
  *   block it rather than silently treating it as zero;
- * - with European decimals on, "78,9 ±0,1" reads as 78.9 and gives "+0,1, -0,1".
+ * - with European decimals on, "78,9 ±0,1" reads as 78.9 and gives "+0.1, -0.1".
  */
 export function deriveRange(rawValue: string): string {
-  return localDecimals(deriveDecimalRange(pointDecimals(rawValue)));
+  return deriveDecimalRange(pointDecimals(rawValue));
 }
 
 function deriveDecimalRange(rawValue: string): string {

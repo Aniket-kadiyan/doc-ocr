@@ -1,4 +1,4 @@
-import { localDecimals, pointDecimals } from "@/lib/valueFields";
+import { pointDecimals } from "@/lib/valueFields";
 
 const UNSIGNED_NUMBER = String.raw`(?:\d+(?:\.\d+)?|\.\d+)`;
 const SIGNED_NUMBER = String.raw`[-+]?${UNSIGNED_NUMBER}`;
@@ -183,7 +183,7 @@ export function parseChecksheetReading(reading: string): number | null {
 
 function formatLimit(value: number): string {
   const rounded = Math.round((value + Number.EPSILON) * 1_000_000) / 1_000_000;
-  return localDecimals(String(rounded));
+  return String(rounded);
 }
 
 function rangeMessage(range: ChecksheetNumericRange): string {

@@ -57,6 +57,7 @@ const fastTests = [
   "backend/test_page_value_filters.py",
   "backend/test_paddle_parse.py",
   "backend/test_pdf_text_layer.py",
+  "backend/test_pdfium_runtime.py",
   "backend/test_region_cluster.py",
   "backend/test_scan_jobs.py",
   "backend/test_scan_progress.py",

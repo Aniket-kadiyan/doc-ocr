@@ -4,7 +4,7 @@ import { collectNotePoints } from "@/lib/notes";
 import { getTitleKeywords } from "@/lib/titleKeywords";
 import { titleFieldFor } from "@/lib/labelRules";
 import { renumberValueAnnotations } from "@/lib/annotationNumbers";
-import { deriveRange, localDecimals, pointDecimals } from "@/lib/valueFields";
+import { deriveRange, pointDecimals } from "@/lib/valueFields";
 import {
   normalizeDocumentMetadata,
   type DocumentMetadata,
@@ -101,10 +101,10 @@ export function toleranceForExport(
   const trimmed = pointDecimals(original.trim());
 
   const upper = SINGLE_UPPER_TOLERANCE.exec(trimmed);
-  if (upper) return localDecimals(`+${upper[1]}, -0`);
+  if (upper) return `+${upper[1]}, -0`;
 
   const lower = SINGLE_LOWER_TOLERANCE.exec(trimmed);
-  if (lower) return localDecimals(`+0, -${lower[1]}`);
+  if (lower) return `+0, -${lower[1]}`;
 
   if (trimmed) return original;
 

@@ -572,6 +572,46 @@ def test_reported_percentage_never_moves_backwards() -> None:
         manager.shutdown()
 
 
+def test_cancel_checkpoint_keeps_other_owners_queued_until_worker_exits() -> None:
+    manager = ScanJobManager(max_workers=1)
+    entered = Event()
+    leave_current_call = Event()
+    second_entered = Event()
+
+    def first(report):
+        report(stage="detecting", message="YOLO call in progress", percent=10)
+        report(check_only=True)
+        entered.set()
+        assert leave_current_call.wait(2.0)
+        report(check_only=True)
+        raise AssertionError("cancelled scan continued into the next pass")
+
+    def second(report):
+        report(check_only=True)
+        second_entered.set()
+        return {"count": 1, "regions": [{"text": "5.2"}]}
+
+    try:
+        a = manager.submit(first, owner_id="owner-a")["job_id"]
+        assert entered.wait(1.0)
+        assert manager.get(a, owner_id="owner-a")["stage"] == "detecting"
+        b = manager.submit(second, owner_id="owner-b")["job_id"]
+        assert manager.get(b, owner_id="owner-b")["status"] == "queued"
+        assert manager.get(a, owner_id="owner-b") is None
+        assert manager.cancel(a, owner_id="owner-b") is None
+        assert manager.cancel(a, owner_id="owner-a")["status"] == "cancelling"
+        assert not second_entered.is_set()
+
+        leave_current_call.set()
+        assert _wait_for_terminal(manager, a)["status"] == "cancelled"
+        assert manager.get(a, owner_id="owner-a")["result"] is None
+        assert _wait_for_terminal(manager, b)["status"] == "succeeded"
+        assert second_entered.is_set()
+    finally:
+        leave_current_call.set()
+        manager.shutdown()
+
+
 def test_heartbeat_and_area_aware_liveness_continue_during_blocking_work() -> None:
     manager = ScanJobManager(
         max_workers=1,

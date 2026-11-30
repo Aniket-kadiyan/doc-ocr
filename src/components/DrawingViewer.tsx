@@ -202,10 +202,17 @@ const legacyMigrationWarning = (orphanLabelCount: number) =>
 async function readTitleFieldAnnotations(
   pageCanvas: HTMLCanvasElement,
   page: number,
-  createdAt: number
+  createdAt: number,
+  sourcePdf?: Blob
 ): Promise<Annotation[]> {
   try {
-    const fields = await runPageTitleFields(pageCanvas);
+    // The source canvas is in annotation pixels, PDF_RENDER_SCALE per point.
+    const fields = await runPageTitleFields(
+      pageCanvas,
+      sourcePdf
+        ? { pdf: sourcePdf, page, renderScale: PDF_RENDER_SCALE }
+        : undefined
+    );
     return titleFieldAnnotations(
       fields,
       useAnnotationStore.getState().annotations,
@@ -1298,6 +1305,15 @@ export function DrawingViewer() {
                 annotation.kind !== "label" && annotation.page === scanPage
             )
             .map((annotation) => annotation.bbox),
+          hiddenValueBoxes: useAnnotationStore
+            .getState()
+            .annotations.filter(
+              (annotation) =>
+                annotation.hidden &&
+                annotation.kind !== "label" &&
+                annotation.page === scanPage
+            )
+            .map((annotation) => annotation.bbox),
           onProgress: (progress) => {
             const displayedProgress = sectionLabel
               ? {
@@ -1399,8 +1415,9 @@ export function DrawingViewer() {
           ...scanResult.reviewCandidates.map((candidate) =>
             toScanCandidate(candidate, "review")
           ),
+          // "Other" detections are reviewed too, never left as grey boxes.
           ...scanResult.otherCandidates.map((candidate) =>
-            toScanCandidate(candidate, "other")
+            toScanCandidate(candidate, "review")
           ),
         ].sort(
           (left, right) =>
@@ -1432,7 +1449,12 @@ export function DrawingViewer() {
         // section — or re-scanning — never duplicates them.
         if (scopeKind === "page") {
           newAnnotations.push(
-            ...(await readTitleFieldAnnotations(source, scanPage, now))
+            ...(await readTitleFieldAnnotations(
+              source,
+              scanPage,
+              now,
+              sourcePdf
+            ))
           );
         }
 
@@ -1455,7 +1477,8 @@ export function DrawingViewer() {
           detected: scanResult.detected,
           recognized: scanResult.recognized,
           eligible: scanResult.eligible,
-          excluded: scanResult.excluded,
+          // Other detections are counted under review, where they now go.
+          excluded: 0,
           reviewRequired: addedReviewCount,
           unread: scanResult.unread,
           skippedExisting:

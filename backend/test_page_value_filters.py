@@ -535,9 +535,15 @@ def test_a_fit_class_and_a_stacked_deviation_are_complete_values() -> None:
         assert decision.accepted, (text, decision.rule_name)
 
 
+def test_a_zero_upper_over_a_signed_lower_deviation_is_a_value() -> None:
+    for text in ("Ø25.30 0/-0.02", "R1.50 0/-0.10", "Ø25.34 0 -0.02"):
+        decision = evaluate_page_value(candidate(normalize_page_value_text(text)))
+        assert decision.accepted, (text, decision.rule_name)
+
+
 def test_two_fused_numbers_are_still_not_a_value() -> None:
     # The unsigned lower deviation is allowed only behind a signed upper one.
-    for text in ("33 0.5", "25 40", "12.5 0.25"):
+    for text in ("33 0.5", "25 40", "12.5 0.25", "25 0", "25.30 0/0.02"):
         decision = evaluate_page_value(candidate(text))
         assert not decision.accepted, text
 

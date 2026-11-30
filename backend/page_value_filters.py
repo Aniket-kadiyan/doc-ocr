@@ -164,6 +164,9 @@ _LINEAR_VALUE = _compile(
     # FIRST sign stays required, which is what keeps two fused unrelated
     # numbers from passing as a nominal and its deviation.
     rf"|\s*[+-]\s*{_NUMBER}\s*/?\s*[+-]?\s*{_NUMBER}"
+    # The same stack with the upper limit at nominal: a bare "0" over a
+    # signed lower deviation ("Ø25.30 0/-0.02"). The lower sign is required.
+    rf"|\s*0+(?:\.0+)?\s*/?\s*[+-]\s*{_NUMBER}"
     rf"|\s*[+-]\s*{_NUMBER}"
     rf"|\s*(?:/|:|\bTO\b)\s*{_NUMBER})?"
     r"(?:\s*(?:MM|CM|IN|INCH|INCHES|\"))?"

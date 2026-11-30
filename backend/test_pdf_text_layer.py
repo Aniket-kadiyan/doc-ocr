@@ -24,6 +24,7 @@ from pdf_text_layer import (
     _join_runs,
     group_runs,
     has_usable_text_layer,
+    native_title_fields,
     page_text_runs,
     text_layer_regions,
 )
@@ -298,6 +299,53 @@ def test_only_a_read_that_says_the_same_number_may_replace_exact_text():
 @pytest.mark.skipif(
     not SYMBOLS_AS_GEOMETRY.exists(), reason="sample drawing not present"
 )
+@pytest.mark.skipif(
+    not SYMBOLS_AS_GEOMETRY.exists(), reason="sample drawing not present"
+)
+def test_the_fast_read_never_publishes_a_balloon_the_full_read_contradicts():
+    """The scan job balloons the read without frames and drawn marks first.
+    A balloon it publishes must survive the full read: unchanged, or inside
+    a frame that takes it over (the client's rule: the frame's text, spaces
+    ignored, still contains the value)."""
+    fast = text_layer_regions(SYMBOLS_AS_GEOMETRY, read_frames=False, read_marks=False)["regions"]
+    full = text_layer_regions(SYMBOLS_AS_GEOMETRY)["regions"]
+    compact = lambda text: "".join(text.split())  # noqa: E731
+    full_values = [region["text"] for region in full if not region["needs_review"]]
+    frames = [compact(region["text"]) for region in full if region.get("category") == "GD&T"]
+
+    for region in fast:
+        if region["needs_review"]:
+            continue
+        value = compact(region["text"])
+        assert region["text"] in full_values or any(value in frame for frame in frames), region["text"]
+    # The drawn marks it skipped only leave a bare number in review.
+    assert not any(r["text"] == "1×45°" for r in fast)
+    assert all(r["needs_review"] for r in fast if r["text"] in {"1", "45"})
+
+
+FRAMES = DOCS / "BS1801007.049.pdf"
+
+
+@pytest.mark.skipif(not FRAMES.exists(), reason="sample drawing not present")
+def test_a_frame_tolerance_split_across_runs_keeps_its_digits():
+    """CAD wrote one frame's tolerance as "Ø" "0.0" "2"; joined with spaces
+    it parsed as 0 and rewrote the frame's correct OCR read to "◎ Ø0 A"."""
+    frames = [r["text"] for r in text_layer_regions(FRAMES)["regions"] if r.get("category") == "GD&T"]
+
+    assert frames.count("◎ Ø0.02 A") == 3
+    assert "◎ Ø0 A" not in frames
+
+
+@pytest.mark.skipif(not CROWDED.exists(), reason="sample drawing not present")
+def test_title_fields_come_from_the_text_layer_and_only_there():
+    fields = {f["keyword"]: f for f in native_title_fields(CROWDED.read_bytes(), 0, ["DWG", "REV"], dpi=108)}
+    # The OCR route read "Sheet" here, and "ISIONS" on 3015.
+    assert fields["REV"]["value"] == "R2"
+    scanned = DOCS / "Complicated/beco20_crankcase_drawing/crankcase.pdf"
+    if scanned.exists():
+        assert native_title_fields(scanned.read_bytes(), 0, ["DWG", "REV"]) is None
+
+
 def test_a_chamfer_whose_times_and_degree_are_geometry_is_read_whole():
     values = {
         region["text"]: region

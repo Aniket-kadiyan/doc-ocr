@@ -563,6 +563,17 @@ export interface TitleField {
 }
 
 /**
+ * The PDF behind a title-field page canvas. A page with a text layer is then
+ * read from that text (milliseconds, exact) instead of OCR'd (23-54 s).
+ * `renderScale` is the canvas's pixels per PDF point.
+ */
+export interface TitleFieldSourcePdf {
+  pdf: Blob;
+  page: number;
+  renderScale: number;
+}
+
+/**
  * Read the configured title-block keywords from a WHOLE page.
  *
  * Runs against the full page canvas rather than an Auto-Segment selection: the
@@ -573,7 +584,8 @@ export interface TitleField {
  */
 export async function runTitleFields(
   pageCanvas: HTMLCanvasElement,
-  keywords: string[] = getTitleKeywords()
+  keywords: string[] = getTitleKeywords(),
+  sourcePdf?: TitleFieldSourcePdf
 ): Promise<TitleField[]> {
   if (keywords.length === 0) return [];
 
@@ -587,6 +599,11 @@ export async function runTitleFields(
   const form = new FormData();
   form.append("file", blob, "page.png");
   form.append("keywords", keywords.join(","));
+  if (sourcePdf) {
+    form.append("source_pdf", sourcePdf.pdf, "drawing.pdf");
+    form.append("page", String(sourcePdf.page));
+    form.append("pdf_render_scale", String(sourcePdf.renderScale));
+  }
 
   const res = await fetchWithRequestId(
     `${getOcrApiUrl()}/ocr/title-fields`,

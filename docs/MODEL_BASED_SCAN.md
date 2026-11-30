@@ -28,6 +28,13 @@ preserve those settings. Recognition, notes, and optional GD&T finish
 before the result is returned. Progress exposes counts and stages only.
 Cancelled jobs never add balloons.
 
+All model recovery passes are children of the existing authenticated scan
+job. The configured job-worker count and Paddle model-pool limits are
+unchanged. ONNX inference is serialized separately (one CPU detector call
+at a time); PDFium reads and renders share a process-wide lock. A running
+model call is not forcibly interrupted, but cancellation is checked before
+the next zoomed view, recovery pass, or OCR batch.
+
 For internal validation, compare classic and model scans of the same
 scanned PDF and image; check page/section alignment and rotated-page crops.
 Also verify text-layer priority, manual Draw Value, and cancellation.

@@ -221,8 +221,8 @@ export function WorkspaceSettingsPanel({
                   </span>
 
                   <span className="mt-0.5 block text-xs leading-relaxed text-slate-500">
-                    A comma between digits is the decimal point: values stay
-                    as written and tolerances read and show with commas.
+                    Read decimal commas on drawings and store values and
+                    tolerances with decimal points.
                   </span>
                 </span>
               </label>

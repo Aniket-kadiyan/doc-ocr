@@ -24,6 +24,7 @@ import {
   type OcrApiHealth,
   type OcrEngine,
   type SegmentRegion,
+  type TitleFieldSourcePdf,
 } from "@/lib/paddleOcrClient";
 
 export type { OcrEngine, OcrApiHealth, SegmentRegion };
@@ -101,14 +102,17 @@ export async function runSegment(
  * a separate request: the title block's position on the sheet has nothing to do
  * with the rectangle drawn for Auto-Segment.
  */
-export async function runPageTitleFields(pageCanvas: HTMLCanvasElement) {
+export async function runPageTitleFields(
+  pageCanvas: HTMLCanvasElement,
+  sourcePdf?: TitleFieldSourcePdf
+) {
   apiHealth = await checkOcrApiHealth();
   if (!apiHealth.available) {
     throw new Error(
       "PaddleOCR API is not running. Start it with: uvicorn main:app --reload --port 8000"
     );
   }
-  return runTitleFields(pageCanvas);
+  return runTitleFields(pageCanvas, undefined, sourcePdf);
 }
 
 /**

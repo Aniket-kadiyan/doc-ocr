@@ -57,7 +57,7 @@ def _safe_job_details(metadata: dict[str, Any]) -> dict[str, Any]:
     allowed = (
         "scope_kind", "page", "scope_pixel_area",
         "existing_value_box_count", "native_pdf_supplied",
-        "pdf_text_layer_requested", "gdt",
+        "pdf_text_layer_requested", "gdt", "european_decimals",
     )
     return {key: metadata[key] for key in allowed if key in metadata}
 
@@ -364,6 +364,10 @@ class ScanJobManager:
             details["gdt_frames"] = (
                 "read" if metadata["gdt"] else "skipped"
             )
+        if "european_decimals" in metadata:
+            details["european_decimals"] = (
+                "on" if metadata["european_decimals"] else "off"
+            )
         if "pdf_text_layer_requested" in metadata:
             details["pdf_text_layer"] = (
                 "available"
@@ -461,9 +465,9 @@ class ScanJobManager:
 
         def report_progress(
             *,
-            stage: str,
-            message: str,
-            percent: int,
+            stage: str = "",
+            message: str = "",
+            percent: int = 0,
             completed: int = 0,
             total: int = 0,
             pass_current: int = 0,
@@ -477,9 +481,12 @@ class ScanJobManager:
             candidate_count: int = 0,
             operation_label: str = "",
             overlay: dict[str, Any] | None = None,
+            check_only: bool = False,
         ) -> None:
             nonlocal last_logged_stage
             self._raise_if_cancelled(job_id)
+            if check_only:
+                return
             changes: dict[str, Any] = {
                 "status": "running",
                 "stage": stage,
