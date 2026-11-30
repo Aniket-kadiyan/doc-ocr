@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { classifyDimension } from "@/lib/dimensionClassifier";
 import type { SegmentRegion } from "@/lib/paddleOcrClient";
-import { deriveRange, pointDecimals } from "@/lib/valueFields";
+import { deriveRange, limitValues, pointDecimals } from "@/lib/valueFields";
 import type { Annotation, DimensionType } from "@/types/annotation";
 
 /**
@@ -38,6 +38,7 @@ export function annotationsFromRegions(
       kind: "dimension" as const,
       needsReview: region.needsReview || !region.recognized,
       range: deriveRange(value) || undefined,
+      ...limitValues(value),
     };
   });
 }

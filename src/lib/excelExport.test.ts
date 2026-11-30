@@ -97,6 +97,8 @@ describe("inspection workbook", () => {
       "Label",
       "Value",
       "Tolerance",
+      "Min",
+      "Max",
       "Part 1",
       "Part 2",
       "Method",

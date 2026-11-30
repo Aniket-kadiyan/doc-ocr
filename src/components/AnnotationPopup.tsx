@@ -6,7 +6,14 @@ import { useAnnotationStore } from "@/store/annotationStore";
 import { classifyDimension } from "@/lib/dimensionClassifier";
 import { ruleForValue, typeForVerdict } from "@/lib/labelRules";
 import type { Annotation } from "@/types/annotation";
-import { SPECIAL_SYMBOLS, deriveRange, pointDecimals } from "@/lib/valueFields";
+import {
+  SPECIAL_SYMBOLS,
+  deriveRange,
+  limitValues,
+  pointDecimals,
+  type LimitValues,
+} from "@/lib/valueFields";
+import { ToleranceFields } from "@/components/ToleranceFields";
 
 /** Confirm the OCR read before the value receives its balloon number. Optional
  * inspection metadata is deliberately edited later from the sidebar item. */
@@ -29,6 +36,7 @@ export function AnnotationPopup({
 
   const [value, setValue] = useState("");
   const [range, setRange] = useState("");
+  const [limits, setLimits] = useState<LimitValues | null>(null);
   const [saving, setSaving] = useState(false);
   const valueInputRef = useRef<HTMLInputElement>(null);
 
@@ -37,6 +45,7 @@ export function AnnotationPopup({
     const text = pointDecimals(pending.ocrResult.text);
     setValue(text);
     setRange(deriveRange(text));
+    setLimits(limitValues(text));
   }, [pending]);
 
   // Escape behaves exactly like Cancel. A scan candidate returns to its
@@ -56,6 +65,7 @@ export function AnnotationPopup({
       setPending(null);
       setValue("");
       setRange("");
+      setLimits(null);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -74,6 +84,7 @@ export function AnnotationPopup({
   const updateValue = (nextValue: string) => {
     setValue(nextValue);
     setRange(deriveRange(nextValue));
+    setLimits(limitValues(nextValue));
   };
 
   const insertSymbol = (symbol: string) => {
@@ -96,6 +107,7 @@ export function AnnotationPopup({
   const resetForm = () => {
     setValue("");
     setRange("");
+    setLimits(null);
   };
 
   const handleSave = async () => {
@@ -123,7 +135,9 @@ export function AnnotationPopup({
       createdAt: Date.now(),
       kind: "dimension",
       needsReview: isScanCandidate ? false : needsReview,
-      range: range.trim() || undefined,
+      range: limits ? undefined : range.trim() || undefined,
+      min: limits?.min.trim(),
+      max: limits?.max.trim(),
     };
     addAnnotation(annotation);
     if (isScanCandidate && pending.reviewCandidateId) {
@@ -215,18 +229,12 @@ export function AnnotationPopup({
             </div>
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
-              Tolerance
-            </label>
-            <input
-              type="text"
-              value={range}
-              onChange={(event) => setRange(event.target.value)}
-              placeholder="e.g. ±0.10 or +0.10, -0.20"
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-            />
-          </div>
+          <ToleranceFields
+            range={range}
+            onRangeChange={setRange}
+            limits={limits}
+            onLimitsChange={setLimits}
+          />
         </div>
 
         <div className="flex items-center justify-between gap-2 border-t border-slate-100 px-5 py-4">

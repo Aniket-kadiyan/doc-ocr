@@ -19,6 +19,7 @@ directory and lets deployment change only ``CHECKSHEET_TEMPLATE_DIR``.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -273,6 +274,18 @@ def parse_tolerance_text(tolerance_text: str) -> tuple[float, float] | None:
         lower_tolerance = float(asymmetric_match.group(2))
         return lower_tolerance, upper_tolerance
 
+    # Both deviations on one side of nominal: "-0.012, -0.034".
+    same_side_match = re.fullmatch(
+        rf"([+-]\s*{_TOLERANCE_NUMBER})\s*°?\s*,?\s*"
+        rf"([+-]\s*{_TOLERANCE_NUMBER})\s*°?",
+        text,
+    )
+    if same_side_match:
+        upper = float(same_side_match.group(1).replace(" ", ""))
+        lower = float(same_side_match.group(2).replace(" ", ""))
+        if upper >= lower:
+            return -lower, upper
+
     raise ValueError(
         f"Malformed tolerance expression: {text!r}. "
         "Use a number, ±x, or +x -y."
@@ -365,6 +378,24 @@ def parse_range_from_value_text(value_text: str) -> dict[str, int | float] | Non
         )
 
     return None
+
+
+def parse_limits(minimum: Any, maximum: Any) -> dict[str, int | float] | None:
+    """Read absolute limits; only a completely empty pair is optional."""
+    def bound_text(value: Any) -> str:
+        text = "" if value is None else str(value).strip()
+        return _COMMA_DECIMAL.sub(".", re.sub("[−–—]", "-", text))
+
+    low_text, high_text = bound_text(minimum), bound_text(maximum)
+    if not low_text and not high_text:
+        return None
+    if not all(re.fullmatch(rf"[+-]?{_TOLERANCE_NUMBER}", text)
+               for text in (low_text, high_text)):
+        raise ValueError("Min and Max must both be decimal numbers.")
+    low, high = float(low_text), float(high_text)
+    if not (math.isfinite(low) and math.isfinite(high) and low <= high):
+        raise ValueError("Min and Max must be finite, with Min not greater than Max.")
+    return {"min": round_for_json(low), "max": round_for_json(high)}
 
 
 def parse_range(
@@ -617,7 +648,7 @@ def build_data_row(
 
     row_id = make_safe_id_part(serial_number)
     part_width = WIDTH_PARTS_TOTAL / max(len(extra_columns), 1)
-    range_obj = parse_range(
+    range_obj = parse_limits(row.get("Min", ""), row.get("Max", "")) or parse_range(
         value_text=str(value or ""),
         tolerance_text=str(tolerance or ""),
     )

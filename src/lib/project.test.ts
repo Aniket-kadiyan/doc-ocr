@@ -123,6 +123,8 @@ describe("project and integration exports", () => {
       "Label",
       "Value",
       "Tolerance",
+      "Min",
+      "Max",
       "part1",
       "part2",
       "Method",
@@ -131,12 +133,14 @@ describe("project and integration exports", () => {
     // The value rows come first; the title-block section (a gap, then one row
     // per configured keyword) is appended under them and asserted separately.
     expect(sheet.rows.slice(0, values.length)).toEqual([
-      ["1", "", "25", "0", "", "", "", ""],
+      ["1", "", "25", "0", "", "", "", "", "", ""],
       [
         "2",
         "Outer diameter",
         "58.21±0.05",
         "+0.05, -0.05",
+        "",
+        "",
         "58.2",
         "",
         "Measure",
@@ -175,6 +179,21 @@ describe("project and integration exports", () => {
 
     expect(upperOnly.range).toBe("+0.1");
     expect(lowerOnly.range).toBe("-.5");
+  });
+
+  it("exports a limit dimension's Min and Max instead of a tolerance", () => {
+    const limit = makeAnnotation({ number: 1, value: "Ø.501/.498" });
+    const edited = makeAnnotation({
+      id: "edited",
+      number: 2,
+      value: "66.16/65.41",
+      min: "65.40",
+      max: "66.16",
+    });
+
+    const sheet = buildInspectionSheet([limit, edited]);
+    expect(sheet.rows[0].slice(2, 6)).toEqual(["Ø.501/.498", "", "0.498", "0.501"]);
+    expect(sheet.rows[1].slice(2, 6)).toEqual(["66.16/65.41", "", "65.40", "66.16"]);
   });
 
   it("appends the configured title-block keywords under the value rows", () => {

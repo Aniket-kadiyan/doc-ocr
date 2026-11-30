@@ -1366,6 +1366,8 @@ export function DrawingViewer() {
             orientedBox: undefined,
             needsReview: read.needsReview,
             range: read.range,
+            min: read.min,
+            max: read.max,
           });
         }
 

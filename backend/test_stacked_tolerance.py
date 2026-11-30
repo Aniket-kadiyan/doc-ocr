@@ -9,7 +9,7 @@ Run: PYTHONPATH=. .venv/bin/python -m pytest test_stacked_tolerance.py
 
 from __future__ import annotations
 
-from stacked_tolerance import stacked_deviation_text
+from stacked_tolerance import stacked_deviation_text, stacked_limit_text
 
 
 def _b(x, y, w, h, text, conf=1.0):
@@ -85,3 +85,23 @@ def test_part_left_of_value_rejected():
 def test_too_few_parts():
     assert stacked_deviation_text([]) is None
     assert stacked_deviation_text([_b(0, 0, 50, 20, "20")]) is None
+
+
+def test_reads_a_maximum_written_over_its_minimum():
+    """66.16 over 65.41, and Ø.501 over .498 as detected in synthetic crops."""
+    assert stacked_limit_text([_b(6, 2, 82, 33, "66.16"), _b(6, 41, 80, 32, "65.41")]) == "66.16/65.41"
+    # The point of ".501" is lost and the Ø is a shaky separate box.
+    boxes = [_b(38, 4, 55, 34, "501"), _b(9, 24, 25, 29, "∅", 0.43), _b(35, 41, 58, 31, ".498", 0.93)]
+    assert stacked_limit_text(boxes) == "Ø.501/.498"
+    assert stacked_limit_text([_b(0, 20, 40, 30, "2X"), *boxes[::2]]) == "2X .501/.498"
+
+
+def test_limits_need_two_stacked_decimals_largest_on_top():
+    assert stacked_limit_text([_b(6, 2, 30, 33, "3"), _b(6, 41, 30, 32, "8")]) is None
+    assert stacked_limit_text([_b(6, 2, 82, 33, "0,500"), _b(6, 41, 20, 32, "0")]) is None
+    assert stacked_limit_text([_b(6, 2, 82, 33, "65.41"), _b(6, 41, 80, 32, "66.16")]) is None
+    assert stacked_limit_text([_b(6, 2, 82, 33, "66.16"), _b(100, 2, 80, 32, "65.41")]) is None
+    # A note beside the limits is not a prefix.
+    assert stacked_limit_text(
+        [_b(6, 2, 82, 33, "66.16"), _b(6, 41, 80, 32, "65.41"), _b(100, 41, 200, 32, "(AS HEADED,")]
+    ) is None

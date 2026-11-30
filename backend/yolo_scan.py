@@ -65,7 +65,7 @@ _DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
 
 # A value that starts with a digit; a leading 0 before another digit is the
 # Ø glyph read as a zero ("05.27"), never part of the number.
-_BARE_NUMBER = re.compile(r"^(?:0(?=[1-9]))?(?=\d)")
+_BARE_NUMBER = re.compile(r"^(?:0(?=[1-9]))?(?=\.?\d)")
 
 
 def _with_diameter(text: str, crop: Image.Image) -> str:
@@ -82,6 +82,28 @@ def _with_diameter(text: str, crop: Image.Image) -> str:
     return "Ø" + text[match.end():]
 
 
+# A limit dimension: its maximum over its minimum (".501/.498").
+_LIMIT_PAIR = re.compile(r"\d*[.,]\d+/\d*[.,]\d+$")
+# A read with nothing but a number in it ("66.161", "Ø.5018")...
+_BARE_READ = re.compile(r"[Ø⌀R]?[\d.,]+")
+# ...in a crop too narrow to hold it on one line was printed in two rows:
+# the flat read of "66.16" over "65.41". Single-line callouts fill more than
+# this width per character in crop heights.
+_ONE_LINE_FILL = 0.35
+
+
+def _two_rows(text: str, crop: Image.Image) -> bool:
+    return (
+        _BARE_READ.fullmatch(text) is not None
+        and crop.width < _ONE_LINE_FILL * len(text) * crop.height
+    )
+
+
+# A stacked pair read as one line glues its deviations into one number:
+# "Ø100" with "-0,012" over "-0,034" comes back as "Ø100-0.01208".
+_FUSED_DEVIATION = re.compile(r"\d\s*[+-]\s*\d*\.\d{4,}$")
+
+
 def _restacked(pipeline: Any, crop: Image.Image, read: Mapping[str, Any], european_decimals: bool) -> str:
     """Re-read a callout whose deviations sit stacked beside it, or "".
 
@@ -92,7 +114,7 @@ def _restacked(pipeline: Any, crop: Image.Image, read: Mapping[str, Any], europe
     text = pipeline._stacked_deviation_read(crop, dict(read)) or ""
     # A deviation pair always carries a sign ("+0.01/0", "0/-0.02"); "0.500/0"
     # is a cut-off crop whose parts were glued together.
-    if not re.search(r"[+-]", text):
+    if not (re.search(r"[+-]", text) or _LIMIT_PAIR.search(text)):
         return ""
     if european_decimals:
         text = _DECIMAL_COMMA.sub(".", text)
@@ -543,10 +565,14 @@ def scan_with_detector(
                     table_masks=table_masks,
                     page_size=image.size,
                 )
-                if decision.rule_name == "invalid_engineering_value":
+                fused = decision.accepted and (
+                    _FUSED_DEVIATION.search(read_text) is not None or _two_rows(read_text, crop)
+                )
+                if decision.rule_name == "invalid_engineering_value" or fused:
                     check_cancelled()
                     restacked = _restacked(pipeline, crop, read, european_decimals)
-                    if restacked:
+                    # An accepted read is replaced only by a real pair.
+                    if restacked and (not fused or "/" in restacked):
                         retry = PageValueCandidate(text=restacked, bbox=detection.bbox())
                         retry_decision = evaluate_page_value(
                             retry,
