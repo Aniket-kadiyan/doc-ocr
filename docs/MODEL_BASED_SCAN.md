@@ -1,26 +1,21 @@
-# Optional model-based auto-ballooning
+# Model-based auto-ballooning
 
 QTracX uses usable native PDF text first. For raster pages and raster sections,
-the optional ONNX detector finds oriented callouts and PaddleOCR reads them.
-ONNX runs on CPU; the Paddle device and inference capacity settings are
-unchanged. Manual Draw Value never uses the detector.
+the ONNX detector finds oriented callouts and PaddleOCR reads them. ONNX runs
+on CPU. PaddleOCR uses the configured Paddle device. Manual Draw Value uses
+the regular OCR pipeline.
 
-From the repository root in PowerShell, install the add-on into the backend
-environment you actually run (use `.venv` instead of `.venv-gpu` for CPU):
+The checkout includes `backend/models/callout_detector.bin`, and both Paddle
+requirements manifests include the CPU detector dependencies. The detector is
+enabled by default. After pulling this change into an existing deployment,
+refresh its normal requirements and remove an existing
+`OCR_MODEL_SCAN_ENABLED=0` override if you want model-based scans.
 
-~~~powershell
-.\backend\.venv-gpu\Scripts\python.exe -m pip install -r backend\requirements-model-detector.txt
-~~~
-
-1. Put an approved, compatible model at
-   `backend/models/callout_detector.bin`. The file is deliberately ignored by
-   Git and is not included in a standard installation.
-2. Set `OCR_MODEL_SCAN_ENABLED=1` in the root `.env.local` or server
-   environment and restart the backend. The default is `0`.
-3. Check `/health`: `model_scan.enabled` reports the setting and
-   `model_scan.ready` becomes true once the session is loaded. A
-   `callout_detector_scan_complete` log confirms that a particular job used
-   the detector. Set the flag back to `0` and restart to roll back.
+Check `/health` after starting the backend. `model_scan.enabled` reports the
+setting, and `model_scan.ready` becomes true once the session loads. Scan a
+raster drawing and look for `callout_detector_scan_complete` for that job. To
+switch to classic OCR, set `OCR_MODEL_SCAN_ENABLED=0` in the root `.env.local`
+or server environment and restart the backend.
 
 Missing or failed model loads/inference use classic OCR. Jobs requesting OCR
 debug dumps, or with the slanted-value option off, stay on classic OCR to

@@ -12,6 +12,9 @@ python-multipart>=0.0.12,<1.0
 # Authentication persistence
 -r requirements-auth.txt
 
+# CPU callout detection for both Paddle builds
+-r requirements-model-detector.txt
+
 # Human-readable per-scan diagnostics. psutil is BSD-3-Clause licensed.
 psutil>=5.9,<8
 

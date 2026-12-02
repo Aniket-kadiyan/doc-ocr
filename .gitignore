@@ -32,13 +32,13 @@ next-env.d.ts
 # python
 backend/__pycache__
 backend/.venv
+backend/.venv-gpu
 *.pyc
 
 # debug step dumps
 backend/debug_output/
 backend/data
 backend/logs/
-/backend/models/callout_detector.bin
 
 # optional release-only prerequisite bundle
 /installer/prerequisites/*.exe

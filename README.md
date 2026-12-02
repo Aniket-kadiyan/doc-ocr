@@ -75,6 +75,9 @@ backend\.venv-gpu\Scripts\python -m pip install -r backend\requirements-gpu-cu12
 Do not install `requirements.txt` inside `.venv-gpu`: the CPU and GPU Paddle
 packages provide the same `paddle` module and cannot safely share an environment.
 
+Both manifests include the CPU callout detector dependencies. The detector
+model is included in the checkout. See [Model-based auto-ballooning](docs/MODEL_BASED_SCAN.md).
+
 Start the two processes from the repository root:
 
 ```bash
@@ -96,14 +99,17 @@ invalid files produce a visible warning and an automatic HTTP fallback. The
 backend accepts every browser origin because client LAN addresses are not known
 in advance; authentication and CSRF checks still protect application routes.
 
-Windows also has a one-shot backend setup and launcher:
+Windows also has a one-shot CPU backend setup and launcher:
 
 ```bat
 scripts\win-ocr-setup.bat
 ```
 
-The `ocr-api`, `ocr-api:debug`, and `ocr-api:debug:force` commands choose the
-correct virtual-environment Python path on Windows, macOS, and Linux.
+The `ocr-api`, `ocr-api:debug`, and `ocr-api:debug:force` commands use
+`OCR_DEVICE=cpu` for `backend/.venv` or `OCR_DEVICE=gpu:0` for
+`backend/.venv-gpu`. With `OCR_DEVICE=auto` or no setting, they prefer
+`.venv-gpu` when present and let Paddle choose the device. A shell setting
+takes precedence over the root `.env.local` and `.env` files.
 
 ## Diagnostic logs
 

@@ -70,7 +70,7 @@ from yolo_scan import scan_with_detector
 # uses). Done before reading any OCR_* setting below.
 load_env_files()
 runtime_config = load_runtime_config()
-model_scan_enabled = get_bool("OCR_MODEL_SCAN_ENABLED")
+model_scan_enabled = get_bool("OCR_MODEL_SCAN_ENABLED", default=True)
 transport_security = resolve_transport_security(runtime_config)
 log_path = configure_logging(runtime_config)
 run_reports_dir = run_report.configure_run_reports(
@@ -971,8 +971,8 @@ async def create_scan_job(
                     operation_label="PDF text-layer fallback",
                 )
 
-        # Classic OCR is the default and retains its existing slanted toggle
-        # and debug-dump behavior. Native PDF text already had first refusal.
+        # Native PDF text has priority. Classic OCR handles debug dumps and
+        # scans with slanted values disabled.
         if (
             model_scan_enabled
             and slanted

@@ -2,12 +2,8 @@
 /**
  * Cross-platform launcher for the PaddleOCR backend.
  *
- * Picks the correct venv Python for the current OS:
- *   - Windows: backend\.venv\Scripts\python.exe
- *   - macOS/Linux: backend/.venv/bin/python
- * then runs `python main.py` from inside backend/ (so uvicorn's reloader can
- * import "main:app"). The backend loads .env.local / .env itself via
- * config_env.load_env_files(), so no dotenv wrapper is needed here.
+ * Selects the backend venv from OCR_DEVICE, then runs main.py inside backend/
+ * so uvicorn's reloader can import "main:app".
  *
  * Flags (cross-platform, no shell env syntax needed):
  *   --debug   → sets DEBUG_DUMP=1        (write pipeline step dumps)
@@ -18,22 +14,44 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { configuredValue } from "./runtime-transport.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "..");
 const backendDir = join(repoRoot, "backend");
 const isWin = process.platform === "win32";
 
-const venvPython = isWin
-  ? join(backendDir, ".venv", "Scripts", "python.exe")
-  : join(backendDir, ".venv", "bin", "python");
+function venvPython(name) {
+  return isWin
+    ? join(backendDir, name, "Scripts", "python.exe")
+    : join(backendDir, name, "bin", "python");
+}
 
-let python = venvPython;
-if (!existsSync(venvPython)) {
-  // No venv yet — fall back to a system interpreter and warn loudly.
+const device = configuredValue(repoRoot, "OCR_DEVICE", "auto", {
+  preserveEmpty: true,
+}).trim().toLowerCase();
+const auto = ["", "auto", "default"].includes(device);
+const gpuRequested = device.startsWith("gpu");
+const cpuPython = venvPython(".venv");
+const gpuPython = venvPython(".venv-gpu");
+let python = gpuRequested || (auto && existsSync(gpuPython))
+  ? gpuPython
+  : cpuPython;
+
+if (!existsSync(python)) {
+  if (gpuRequested || device === "cpu") {
+    const manifest = gpuRequested ? "requirements-gpu-cu126.txt" : "requirements.txt";
+    console.error(
+      `[run-ocr] OCR_DEVICE=${device} requires ${python}. ` +
+        `Create that environment and install backend/${manifest}.`
+    );
+    process.exit(1);
+  }
+
+  const missingPython = python;
   python = isWin ? "py" : "python3";
   console.warn(
-    `\n[run-ocr] No virtualenv found at ${venvPython}\n` +
+    `\n[run-ocr] No virtualenv found at ${missingPython}\n` +
       `[run-ocr] Falling back to system "${python}". Create the venv first:\n` +
       (isWin
         ? `           cd backend\n` +

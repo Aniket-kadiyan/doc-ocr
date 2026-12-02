@@ -1,6 +1,6 @@
 @echo off
 REM ---------------------------------------------------------------------------
-REM  Windows one-shot setup + run for the PaddleOCR backend.
+REM  Windows one-shot CPU setup + run for the PaddleOCR backend.
 REM  Run from the repo root:  scripts\win-ocr-setup.bat
 REM  Requires Python 3.11+ on PATH (the "py" launcher).
 REM ---------------------------------------------------------------------------
@@ -25,5 +25,6 @@ if errorlevel 1 (
 )
 
 echo [setup] Starting OCR API on http://127.0.0.1:8000 ...
+set "OCR_DEVICE=cpu"
 node scripts\run-ocr.mjs
 endlocal

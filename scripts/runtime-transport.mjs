@@ -4,8 +4,16 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { createSecureContext } from "node:tls";
 
-export function configuredValue(repoRoot, name, fallback = "") {
-  if (process.env[name]?.trim()) return process.env[name].trim();
+export function configuredValue(
+  repoRoot,
+  name,
+  fallback = "",
+  { preserveEmpty = false } = {}
+) {
+  const fromProcess = process.env[name]?.trim();
+  if (fromProcess || (preserveEmpty && fromProcess !== undefined)) {
+    return fromProcess;
+  }
   for (const fileName of [".env.local", ".env"]) {
     const path = resolve(repoRoot, fileName);
     if (!existsSync(path)) continue;
@@ -22,7 +30,7 @@ export function configuredValue(repoRoot, name, fallback = "") {
       ) {
         value = value.slice(1, -1);
       }
-      if (value) return value;
+      if (value || preserveEmpty) return value;
     }
   }
   return fallback;
