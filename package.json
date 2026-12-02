@@ -1,6 +1,6 @@
 {
   "name": "doc-ocr-box",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "scripts": {
     "dev": "node scripts/run-next.mjs dev",
