@@ -344,3 +344,50 @@ def upright_crop(image: Image.Image, detection: Detection) -> Image.Image:
         centre,
     )
     return Image.fromarray(crop)
+
+
+def point_vote(crop: Image.Image) -> int:
+    """Which way up a turned crop's text is, from its decimal points.
+
+    The OBB angle cannot tell a box turned 90 degrees from one turned 270, so
+    about half of vertical crops come out upside down. A decimal point sits
+    on its digits' baseline: upright, its bottom lines up with the digit's
+    bottom; upside down, its top lines up with the digit's top. Each solid
+    point beside a digit votes +1 (upright) or -1 (upside down); 0 means the
+    crop has no point to go by.
+    """
+
+    gray = np.asarray(crop.convert("L"), dtype=np.float32)
+    darkest, lightest = np.percentile(gray, 1), np.percentile(gray, 99)
+    if lightest - darkest < 40:
+        return 0
+    ink = (gray < lightest - 0.3 * (lightest - darkest)).astype(np.uint8)
+    count, _labels, stats, _centres = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    parts = [tuple(int(v) for v in stats[i]) for i in range(1, count)]
+    # Digits: tall strokes, at least a quarter of the crop's height.
+    digits = [p for p in parts if p[3] >= 0.25 * crop.height and p[3] > 0.8 * p[2]]
+    vote = 0
+    for x, y, w, h, area in parts:
+        if min(w, h) < 2 or max(w, h) > 2.2 * min(w, h):
+            continue
+        # A degree sign is a ring raised to the top of its digits: upright it
+        # would vote upside down. A point is solid.
+        if min(w, h) >= 5 and area < 0.6 * w * h:
+            continue
+        centre_y = y + h / 2
+
+        def gap(d: tuple[int, ...]) -> int:
+            return min(abs(x - (d[0] + d[2])), abs(d[0] - (x + w)))
+
+        beside = [
+            d for d in digits
+            if d[1] <= centre_y <= d[1] + d[3] and h <= 0.3 * d[3] and gap(d) <= 0.8 * d[3]
+        ]
+        if not beside:
+            continue
+        digit = min(beside, key=gap)
+        to_bottom = abs((y + h) - (digit[1] + digit[3]))
+        to_top = abs(y - digit[1])
+        if min(to_bottom, to_top) <= 0.2 * digit[3]:
+            vote += 1 if to_bottom < to_top else -1
+    return vote

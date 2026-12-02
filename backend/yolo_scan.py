@@ -90,35 +90,126 @@ _BARE_READ = re.compile(r"[Ø⌀R]?[\d.,]+")
 # the flat read of "66.16" over "65.41". Single-line callouts fill more than
 # this width per character in crop heights.
 _ONE_LINE_FILL = 0.35
+# A read that lost most of its characters ("332" for "33.30" over "33.27")
+# fails that test, but a box this square around two or more digits, with
+# two bands of ink, is two rows all the same (".114" over ".104" as "44").
+_TWO_ROW_ASPECT = 2.0
+
+
+def _ink_rows(crop: Image.Image) -> int:
+    """Bands of ink across the crop's right part, where stacked limits sit
+    clear of the Ø that spans both rows. A band under a fifth of the crop's
+    height is a leader line or a speck, not text."""
+
+    gray = crop.convert("L").crop((int(crop.width * 0.35), 0, crop.width, crop.height))
+    darkest, lightest = gray.getextrema()
+    # Near the paper: faint scans print their text pale grey, and one dark
+    # speck would put a halfway mark below every stroke.
+    threshold = lightest - 0.3 * (lightest - darkest)
+    pixels = gray.load()
+    counts = [
+        sum(pixels[x, y] < threshold for x in range(gray.width)) for y in range(gray.height)
+    ]
+    # Tightly set rows leave no blank line between them, only a valley of
+    # anti-aliased edges and the odd descender.
+    floor = max(counts, default=0) * 0.08
+    inked = [count > floor for count in counts]
+    bands, run = 0, 0
+    for row in [*inked, False]:
+        if row:
+            run += 1
+            continue
+        if run >= crop.height * 0.2:
+            bands += 1
+        run = 0
+    return bands
 
 
 def _two_rows(text: str, crop: Image.Image) -> bool:
+    if _BARE_READ.fullmatch(text) is None:
+        return False
+    if crop.width < _ONE_LINE_FILL * len(text) * crop.height:
+        return True
     return (
-        _BARE_READ.fullmatch(text) is not None
-        and crop.width < _ONE_LINE_FILL * len(text) * crop.height
+        crop.width < _TWO_ROW_ASPECT * crop.height
+        and sum(c.isdigit() for c in text) >= 2
+        and _ink_rows(crop) >= 2
     )
 
 
 # A stacked pair read as one line glues its deviations into one number:
 # "Ø100" with "-0,012" over "-0,034" comes back as "Ø100-0.01208".
 _FUSED_DEVIATION = re.compile(r"\d\s*[+-]\s*\d*\.\d{4,}$")
+# A deviation after the value: the line read may have kept one of a stacked
+# pair and dropped the other ("39 +0.5" over "-0.2" reads "39+0.5").
+_SIGNED_DEVIATION = re.compile(r"\d\s*[+±-]\s*[.,]?\d")
 
 
-def _restacked(pipeline: Any, crop: Image.Image, read: Mapping[str, Any], european_decimals: bool) -> str:
+# The value at the start of a read, after its symbol: "Ø" "2.2" "±0.3".
+_NOMINAL = re.compile(r"([^\d.]*)(\d*\.?\d+)")
+
+
+def _keep_nominal_point(line_read: str, restacked: str) -> str:
+    """The re-read's deviations on the line read's value, where the finer
+    detection lost the value's decimal point: "2.2±0.3" re-read as
+    "2+0.3/0" is "2.2+0.3/0", and ".5-0.4" as "5+0/-0.4" is ".5+0/-0.4"."""
+
+    line, stack = _NOMINAL.match(line_read), _NOMINAL.match(restacked)
+    if line is None or stack is None:
+        return restacked
+    kept, lost = line.group(2), stack.group(2)
+    if "." in kept and "." not in lost and kept.replace(".", "").endswith(lost):
+        return restacked[: stack.start(2)] + kept + restacked[stack.end(2):]
+    return restacked
+
+
+def _right_way_up(crop: Image.Image, detection: callout_detector.Detection) -> tuple[Image.Image, bool]:
+    """A vertical box's crop turned the right way up, and whether that is known.
+
+    A vertical crop with decimal points is turned by where its points sit
+    (``point_vote``); one without stays as cut and unsettled, so the stacked
+    re-read still tries it both ways. Slanted boxes are cut reading rightward,
+    which is how slanted text runs, and stay unsettled too.
+    """
+
+    if detection.upright:
+        return crop, True
+    if abs(detection.angle) <= 45.0:
+        return crop, False
+    vote = callout_detector.point_vote(crop)
+    if vote < 0:
+        return crop.rotate(180), True
+    return crop, vote > 0
+
+
+def _restacked(
+    pipeline: Any,
+    crop: Image.Image,
+    read: Mapping[str, Any],
+    european_decimals: bool,
+    turned: bool = False,
+) -> str:
     """Re-read a callout whose deviations sit stacked beside it, or "".
 
     One line read flattens "Ø5,27" with "+0,01" over "0" into "05,27*0.01";
     a finer detection inside the crop separates the parts by position.
+
+    A ``turned`` box (vertical or slanted) is cut along an angle that cannot
+    say which end the text starts from, so about half come out upside down,
+    and the text-line orientation model is no help on two-row crops. The
+    pattern's own geometry is: upside down, the deviations sit left of the
+    value and the smaller limit on top, so the wrong way never matches.
     """
 
-    text = pipeline._stacked_deviation_read(crop, dict(read)) or ""
-    # A deviation pair always carries a sign ("+0.01/0", "0/-0.02"); "0.500/0"
-    # is a cut-off crop whose parts were glued together.
-    if not (re.search(r"[+-]", text) or _LIMIT_PAIR.search(text)):
-        return ""
-    if european_decimals:
-        text = _DECIMAL_COMMA.sub(".", text)
-    return _with_diameter(text.strip(), crop)
+    for view in (crop, crop.rotate(180)) if turned else (crop,):
+        text = pipeline._stacked_deviation_read(view, dict(read)) or ""
+        # A deviation pair always carries a sign ("+0.01/0", "0/-0.02");
+        # "0.500/0" is a cut-off crop whose parts were glued together.
+        if re.search(r"[+-]", text) or _LIMIT_PAIR.search(text):
+            if european_decimals:
+                text = _DECIMAL_COMMA.sub(".", text)
+            return _with_diameter(text.strip(), view)
+    return ""
 
 
 def _state(text: str, decision: Any) -> tuple[str, str]:
@@ -547,12 +638,13 @@ def scan_with_detector(
         for batch in batches:
             if not batch:
                 continue
-            crops = [callout_detector.upright_crop(detail, d) for d, _ in batch]
+            views = [_right_way_up(callout_detector.upright_crop(detail, d), d) for d, _ in batch]
+            crops = [crop for crop, _settled in views]
             reads = pipeline._recognize_page_batch(
                 crops,
                 batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
             )
-            for (_, detection), read, crop in zip(batch, reads, crops):
+            for (_, detection), read, (crop, settled) in zip(batch, reads, views):
                 read_text = str(read.get("text") or "")
                 if european_decimals:
                     read_text = _DECIMAL_COMMA.sub(".", read_text)
@@ -569,10 +661,16 @@ def scan_with_detector(
                     page_size=image.size,
                 )
                 fused = decision.accepted and (
-                    _FUSED_DEVIATION.search(read_text) is not None or _two_rows(read_text, crop)
+                    _FUSED_DEVIATION.search(read_text) is not None
+                    or _SIGNED_DEVIATION.search(read_text) is not None
+                    or _two_rows(read_text, crop)
                 )
                 if decision.rule_name == "invalid_engineering_value" or fused:
-                    restacked = _restacked(pipeline, crop, read, european_decimals)
+                    restacked = _restacked(
+                        pipeline, crop, read, european_decimals, turned=not settled
+                    )
+                    if fused and restacked:
+                        restacked = _keep_nominal_point(read_text, restacked)
                     # An accepted read is replaced only by a real pair.
                     if restacked and (not fused or "/" in restacked):
                         retry = PageValueCandidate(text=restacked, bbox=detection.bbox())

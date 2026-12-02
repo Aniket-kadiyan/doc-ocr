@@ -4596,11 +4596,39 @@ class OcrPipeline:
         """
         from image_preprocess import cad_ink_to_gray
         from segment_quality import is_segment_worthy
-        from stacked_tolerance import stacked_deviation_text, stacked_limit_text
+        from stacked_tolerance import (
+            stacked_deviation_text,
+            stacked_limit_text,
+            value_contradicts_line,
+            with_leading_points,
+        )
 
-        parts = self._paddle_det_boxes(cad_ink_to_gray(crop).convert("RGB"))
-        # Or a limit dimension: its maximum written over its minimum.
-        raw = stacked_deviation_text(parts) or stacked_limit_text(parts)
+        line_read = str(res.get("text") or "")
+        gray = np.asarray(crop.convert("L"))
+
+        def assembled(parts: list[dict[str, Any]]) -> str | None:
+            deviation = stacked_deviation_text(parts)
+            if deviation and value_contradicts_line(deviation.rsplit(" ", 1)[0], line_read):
+                deviation = None
+            # Or a limit dimension: its maximum written over its minimum.
+            return deviation or stacked_limit_text(parts)
+
+        ink = cad_ink_to_gray(crop).convert("RGB")
+        passes = [self._paddle_det_boxes(ink)]
+        raw = assembled(passes[0])
+        if not raw:
+            # A small crop blown up past the detector's comfort finds no
+            # text at all (".114" over ".104" came back as one "7"), splits
+            # a row ("98.95" as "98" "3.95") or drops a glyph; half the scale
+            # reads it.
+            passes.append(self._paddle_det_boxes(ink, target_long_edge=550))
+            raw = assembled(passes[1])
+        # Last, limits whose leading points (".114" over ".104") the detector
+        # dropped at both scales.
+        for parts in passes:
+            if raw:
+                break
+            raw = stacked_limit_text(with_leading_points(parts, gray))
         if not raw:
             return None
         symbols = DetectedSymbols(**(res.get("symbols_detected") or {}))

@@ -1,6 +1,7 @@
 """The sealed callout detector: file format, head decoding and crops."""
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -82,3 +83,27 @@ def test_a_box_at_the_sheet_edge_is_cut_on_white() -> None:
     assert crop[:, :13].min() == 255  # paper before the bar
     assert crop[:, 16:24].max() == 0  # the bar itself
     assert crop[:, 27:].min() == 255  # beyond the sheet: paper, not smear
+
+
+def _text_crop(text: str) -> Image.Image:
+    from PIL import ImageFont
+
+    font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 40)
+    canvas = Image.new("RGB", (400, 100), "white")
+    ImageDraw.Draw(canvas).text((10, 20), text, font=font, fill="black")
+    gray = canvas.convert("L").point(lambda v: 255 if v < 250 else 0)
+    left, top, right, bottom = gray.getbbox()
+    return canvas.crop((left - 4, top - 4, right + 4, bottom + 4))
+
+
+@pytest.mark.skipif(
+    not Path("/System/Library/Fonts/Supplemental/Arial.ttf").exists(), reason="needs Arial"
+)
+def test_decimal_points_tell_which_way_up_a_turned_crop_is() -> None:
+    for text in ("12.5", "Ø18.8 -0.2", ".315"):
+        crop = _text_crop(text)
+        assert cd.point_vote(crop) > 0
+        assert cd.point_vote(crop.rotate(180)) < 0
+    # No point, no opinion; a degree ring is not a point.
+    assert cd.point_vote(_text_crop("125")) == 0
+    assert cd.point_vote(_text_crop("30°")) == 0

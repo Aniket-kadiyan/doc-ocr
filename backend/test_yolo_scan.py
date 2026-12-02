@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -112,6 +113,40 @@ def test_a_glued_deviation_pair_is_re_read_even_when_accepted(monkeypatch) -> No
         "Ø100-0.012/-0.034", "1+0.0005", "Ø100 -0.012/-0.034"
     ]
     assert [r["label"] for r in result["regions"]][::2] == ["Diameter", "Diameter"]
+
+
+def test_a_turned_box_is_re_read_the_other_way_up_for_its_stacked_deviations(monkeypatch) -> None:
+    """A vertical box's crop comes out upside down about half the time; the
+    stacked re-read only matches the right way up (value ink on the left)."""
+
+    class _Upright(_Pipeline):
+        def _stacked_deviation_read(self, crop: Image.Image, res: dict[str, Any]) -> str | None:
+            gray = np.asarray(crop.convert("L"), dtype=float)
+            half = crop.width // 2
+            left, right = gray[:, :half].sum(), gray[:, half:].sum()
+            return "39 +0.5/-0.2" if left < right else None
+
+    from PIL import ImageDraw
+
+    image = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(image)
+    # Two vertical boxes with the value's ink at opposite ends, and an upright
+    # one whose ink is on the right: it is never turned.
+    draw.rectangle((95, 30, 105, 50), fill="black")
+    draw.rectangle((195, 50, 205, 70), fill="black")
+    draw.rectangle((320, 145, 340, 155), fill="black")
+    _detections(
+        monkeypatch,
+        _box(100, 40, angle=90.0),
+        _box(200, 41, angle=90.0),
+        _box(320, 42, cy=150),
+    )
+    # The line read kept the upper deviation and lost the lower one.
+    pipeline = _Upright({40: "39+0.5", 41: "39+0.5", 42: "39+0.5"})
+
+    result = yolo_scan.scan_with_detector(pipeline, image, layout=_LAYOUT)
+
+    assert [r["text"] for r in result["regions"]] == ["39 +0.5/-0.2", "39 +0.5/-0.2", "39+0.5"]
 
 
 def test_a_number_too_long_for_its_crop_is_re_read_as_stacked_limits(monkeypatch) -> None:
@@ -355,3 +390,46 @@ def test_a_detected_note_is_read_line_by_line_and_replaces_values_inside(monkeyp
     texts = [r["text"] for r in result["regions"]]
     assert texts == ["10", "DEBURR ALL EDGES\nDEBURR ALL EDGES"]
     assert result["regions"][1]["label"] == "General Notes"
+
+
+def test_a_re_read_keeps_the_line_read_s_decimal_point() -> None:
+    """The finer detection can drop the value's point (113-M02 "22.2",
+    43100-ktea "1.5"); the line read had it."""
+    assert yolo_scan._keep_nominal_point("2.2±0.3", "2+0.3/0") == "2.2+0.3/0"
+    assert yolo_scan._keep_nominal_point(".5-0.4", "5+0/-0.4") == ".5+0/-0.4"
+    # A different value, or one the re-read kept the point of, is the re-read's.
+    assert yolo_scan._keep_nominal_point("Ø2.0±0.80", "Ø8+0.2/0") == "Ø8+0.2/0"
+    assert yolo_scan._keep_nominal_point("91.81±0.5", "91.8+0.2/-0.5") == "91.8+0.2/-0.5"
+    assert yolo_scan._keep_nominal_point("Ø35-0.12", "Ø35-0.1/-0.2") == "Ø35-0.1/-0.2"
+
+
+def test_a_square_box_around_a_short_bare_read_is_two_rows():
+    """Ø33.30 over 33.27 read flat as "332": too few characters for the
+    width test, but a squarish box around three digits is a stack."""
+    stack = Image.new("RGB", (205, 135), "white")
+    stack.paste((0, 0, 0), (100, 15, 190, 60))
+    stack.paste((0, 0, 0), (100, 75, 190, 120))
+    assert yolo_scan._two_rows("332", stack)
+    # One band of ink is a single line, however square its box.
+    line = Image.new("RGB", (205, 135), "white")
+    line.paste((0, 0, 0), (100, 40, 190, 95))
+    assert not yolo_scan._two_rows("332", line)
+    # A single-line value fills a wide box, and one or two digits are no stack.
+    assert not yolo_scan._two_rows("332", Image.new("RGB", (205, 60), "white"))
+    assert not yolo_scan._two_rows("12", Image.new("RGB", (60, 50), "white"))
+    assert not yolo_scan._two_rows("M3×0.5", stack)
+
+
+def test_a_vertical_crop_is_turned_the_right_way_up_by_its_points(monkeypatch) -> None:
+    crop = Image.new("RGB", (80, 30), "white")
+    vertical = SimpleNamespace(upright=False, angle=89.5)
+    monkeypatch.setattr(callout_detector, "point_vote", lambda image: -2)
+    turned, settled = yolo_scan._right_way_up(crop, vertical)
+    assert settled and turned is not crop
+    monkeypatch.setattr(callout_detector, "point_vote", lambda image: 1)
+    assert yolo_scan._right_way_up(crop, vertical) == (crop, True)
+    # No points: left as cut, and the stacked re-read still tries both ways.
+    monkeypatch.setattr(callout_detector, "point_vote", lambda image: 0)
+    assert yolo_scan._right_way_up(crop, vertical) == (crop, False)
+    # Slanted boxes are cut reading rightward and never voted on.
+    assert yolo_scan._right_way_up(crop, SimpleNamespace(upright=False, angle=30.0)) == (crop, False)
