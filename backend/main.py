@@ -972,10 +972,9 @@ async def create_scan_job(
                 )
 
         # Native PDF text has priority. Classic OCR handles debug dumps and
-        # scans with slanted values disabled.
+        # uses the slanted setting for its angled-callout recovery pass.
         if (
             model_scan_enabled
-            and slanted
             and not (req_dump or req_force)
             and not dump_status()["force"]
             and callout_detector.available()
