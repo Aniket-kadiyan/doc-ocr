@@ -12,6 +12,7 @@ from page_value_filters import (
     evaluate_scan_value,
     needs_expanded_filter_context,
     normalize_page_value_text,
+    split_annotated_value,
 )
 
 
@@ -671,3 +672,73 @@ def test_a_surface_finish_requirement_is_a_complete_value() -> None:
         assert decision.accepted, (text, decision.rule_name)
     for text in ("N0", "Rzmax", "RA"):
         assert not evaluate_page_value(candidate(text)).accepted, text
+
+
+def test_a_value_with_bracketed_annotations_is_accepted_and_split() -> None:
+    for text, value, notes in (
+        ("※10 +0.1/0 (#4422キー溝) (KEY WAY)", "※10 +0.1/0", ("#4422キー溝", "KEY WAY")),
+        ("(ALL AROUND) R2(全周)", "R2", ("ALL AROUND", "全周")),
+        ("10 (位相決め用切欠き) (PHASE DETERMINATION NOTCH)", "10", ("位相決め用切欠き", "PHASE DETERMINATION NOTCH")),
+        ("※285 +0.1/0 (#4420,#4421)", "※285 +0.1/0", ("#4420,#4421",)),
+        # An extension line at the crop's edge read as a bar.
+        ("50(#4421キー溝) (KEY WAY)|", "50", ("#4421キー溝", "KEY WAY")),
+    ):
+        decision = evaluate_page_value(candidate(text))
+        assert decision.accepted and decision.rule_name == "annotated_engineering_value", text
+        split = split_annotated_value(text)
+        assert split is not None and split.value == value and split.annotations == notes
+
+
+def test_jis_count_and_inspection_mark_are_read_as_part_of_the_value() -> None:
+    split = split_annotated_value("6-※R8 +0.05/0")
+    assert split is not None
+    assert (split.count, split.inspection, split.bare) == (6, True, "R8 +0.05/0")
+    assert evaluate_page_value(candidate("6-※R8 +0.05/0")).accepted
+    # A count only stands before a size symbol: "6-10" keeps its old reading.
+    assert split_annotated_value("6-10") is None
+
+
+def test_ambiguous_annotated_reads_stay_in_review() -> None:
+    for text in (
+        "91 (KEYWAY) ※20.1 +0.05/0 (#4422キー溝)",  # two values
+        "Ø110 (0°30'起点) (0°30STARTING PO",  # an unclosed bracket
+        "10 (25)",  # a value with a reference value, not words
+        "3-R137.6+005",  # a stacked pair read flat
+        "DEPTH -M10深さ20",  # words outside any bracket
+    ):
+        decision = evaluate_page_value(candidate(text))
+        assert not decision.accepted, text
+        assert split_annotated_value(text) is None, text
+
+
+def test_values_accepted_before_keep_their_rule() -> None:
+    for text in ("(25)", "R2", "10 +0.1/0", "6XR8 +0.05/0"):
+        assert evaluate_page_value(candidate(text)).rule_name == "engineering_value", text
+
+
+def test_a_deviation_coarser_than_its_nominal_is_a_flattened_pair() -> None:
+    # "197.89" with "+0.05" over "-0.06" read flat, the box's line end a "-".
+    for text in ("197.89 +56 -", "197.89 +56", "Ø250-01", "R8+05", "12 +005", "50.5 ±1"):
+        decision = evaluate_page_value(candidate(text))
+        assert not decision.accepted and decision.rule_name == "implausible_deviation", text
+
+
+def test_real_tolerances_keep_passing_the_precision_check() -> None:
+    for text in (
+        "197.89+0.05/-0.06", "Ø250 0/-0.1", "50 ±1", "3.58±0.06", "25.4 +0/-0.1",
+        "Ø100-0.012/-0.034", ".500 +.002/-.001", "2.5 ±.1", "M6x1.0-6H", "6XR8 +0.05/0",
+    ):
+        assert evaluate_page_value(candidate(text)).accepted, text
+
+
+def test_a_callout_over_lines_is_its_value_line_and_notes() -> None:
+    upper, lower = "※Ø8 +0.015/0 (H7)(#4421)", "[Ø8 +0.024/+0.015 (p6)(KNOCK PIN)]"
+    knock = split_annotated_value(f"{upper} {lower}", [upper, lower])
+    assert (knock.value, knock.annotations) == ("※Ø8 +0.015/0", ("H7", "#4421", "Ø8 +0.024/+0.015 (p6)(KNOCK PIN)"))
+    # The joined read garbled ("x"), the lines read right.
+    words_first = split_annotated_value("(KEY WAY) 25 x", ["(KEY WAY)", "25"])
+    assert (words_first.value, words_first.annotations) == ("25", ("KEY WAY",))
+    # Two values stacked in one box, or a flattened pair, are not one callout.
+    for lines in (["25", "30"], ["197.89 +56", "(REF)"], ["Ø8 +0.015/0"]):
+        assert split_annotated_value(" ".join(lines), lines) is None, lines
+    assert split_annotated_value("197.89 +56 (REF)") is None

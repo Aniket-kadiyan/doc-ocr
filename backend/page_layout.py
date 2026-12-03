@@ -522,6 +522,16 @@ def _cells_are_adjacent(
 TABLE_CELL_MAX_HEIGHT_RATIO = 0.065
 TABLE_CELL_MIN_OCCUPANCY = 0.5
 TABLE_CELL_MIN_TEXT_PER_CELL = 3.0
+#: A group passing on text per cell alone (most cells empty, a few full) is a
+#: title block or a sketch table, or a part view whose few cells hold
+#: callouts: on 81810200044 a view of 46 cells, 35% populated, averaged 4.8
+#: from five callout cells and masked "※Φ8 +0.015/0 (H7)(#4421)", "※285
+#: +0.1/0" and twelve more. Measured over every Docs sheet both ways up, the
+#: tables let in this way have text-height rows (median cell at most 0.031
+#: of the page) and almost no arrowed edges (at most 6%); every view has
+#: taller cells or more arrows (6–12%). Both are asked of this path only.
+TABLE_SPARSE_MAX_HEIGHT_RATIO = 0.035
+TABLE_SPARSE_MAX_ARROW_EDGE_RATIO = 0.065
 #: Size band for a text-like ink component inside a cell, as a fraction of
 #: the page height: a glyph on a 250dpi render is 30–40px of ~2900.
 TEXT_COMPONENT_MIN_HEIGHT_RATIO = 0.0025
@@ -674,11 +684,14 @@ def _group_looks_like_a_table(
         count = _text_component_count(interior, page_height=page_height)
         components += count
         populated += count >= 2
-    occupancy = populated / len(group)
-    return (
-        occupancy > TABLE_CELL_MIN_OCCUPANCY
-        or components / len(group) >= TABLE_CELL_MIN_TEXT_PER_CELL
-    )
+    if populated / len(group) > TABLE_CELL_MIN_OCCUPANCY:
+        return True
+    if components / len(group) < TABLE_CELL_MIN_TEXT_PER_CELL:
+        return False
+    if float(np.median(heights)) > page_height * TABLE_SPARSE_MAX_HEIGHT_RATIO:
+        return False
+    arrowed = sum(_arrowed_edge_count(ink, cell, page_height=page_height) for cell in group)
+    return arrowed / (4 * len(group)) <= TABLE_SPARSE_MAX_ARROW_EDGE_RATIO
 
 
 def _ink_run_across(
@@ -1103,7 +1116,6 @@ def detect_table_masks(
         return ()
 
     ink = _ink_map(image)
-    intersection_tolerance = max(2, int(round(min(width, height) / 500)))
     padding = max(
         2,
         int(round(min(width, height) * TABLE_MASK_PADDING_RATIO)),

@@ -17,13 +17,17 @@ class _Pipeline:
 
     def __init__(self, texts: dict[int, str], frames: list[dict] = ()) -> None:
         self.texts = texts
+        self.confidences: dict[int, float] = {}
         self.stacked: dict[int, str] = {}
         self.frames = list(frames)
         self.crop_sizes: list[tuple[int, int]] = []
 
     def _recognize_page_batch(self, crops: list[Image.Image], *, batch_size: int) -> list[dict[str, Any]]:
         self.crop_sizes += [crop.size for crop in crops]
-        return [{"text": self.texts.get(crop.width, ""), "confidence": 0.9} for crop in crops]
+        return [
+            {"text": self.texts.get(crop.width, ""), "confidence": self.confidences.get(crop.width, 0.9)}
+            for crop in crops
+        ]
 
     def _stacked_deviation_read(self, crop: Image.Image, res: dict[str, Any]) -> str | None:
         return self.stacked.get(crop.width)
@@ -31,6 +35,10 @@ class _Pipeline:
     def _run_text_detector(self, image: Image.Image) -> list[tuple[float, float, float, float, float]]:
         """Two lines filling the padded note crop's width."""
         return [(12, 12, image.width - 24, 10, 0.9), (12, 30, image.width - 24, 10, 0.9)]
+
+    def _predict_text_recognition(self, images: list[Image.Image], *, batch_size: int) -> list[tuple[str, float]]:
+        """The line-by-line reader's reads: blank crops read nothing."""
+        return [("", 0.0) for _image in images]
 
     def _frame_regions(self, image: Image.Image, *, boxes=None) -> list[dict]:
         self.frame_boxes = boxes
@@ -433,3 +441,124 @@ def test_a_vertical_crop_is_turned_the_right_way_up_by_its_points(monkeypatch) -
     assert yolo_scan._right_way_up(crop, vertical) == (crop, False)
     # Slanted boxes are cut reading rightward and never voted on.
     assert yolo_scan._right_way_up(crop, SimpleNamespace(upright=False, angle=30.0)) == (crop, False)
+
+
+def test_a_value_with_words_is_published_whole_and_labelled_by_its_value(monkeypatch) -> None:
+    _detections(monkeypatch, _box(40, 40), _box(200, 41), _box(300, 42))
+    pipeline = _Pipeline({40: "(ALL AROUND) R2(全周)", 41: "6-※R8 +0.05/0", 42: "※10 +0.1/0 (#4422キー溝)"})
+    # The same kind of read, too unsure to publish unchecked.
+    pipeline.confidences = {42: 0.4}
+
+    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT)
+
+    published = {r["text"]: r for r in result["regions"]}
+    assert list(published) == ["(ALL AROUND) R2(全周)", "6-※R8 +0.05/0"]
+    words, counted = published["(ALL AROUND) R2(全周)"], published["6-※R8 +0.05/0"]
+    assert (words["value"], words["annotations"], words["label"]) == ("R2", ["ALL AROUND", "全周"], "Radius")
+    assert (counted["value"], counted["count"], counted["inspection"], counted["label"]) == (
+        "6-※R8 +0.05/0", 6, True, "Radius"
+    )
+    review = result["review_candidates"]
+    assert [r["text"] for r in review] == ["※10 +0.1/0 (#4422キー溝)"]
+    assert review[0]["page_filter_rule"] == "unsure_annotated_value"
+
+
+def test_a_marked_value_still_read_flat_stays_in_review(monkeypatch) -> None:
+    # "※R7.57" with "0" over "-0.05", read flat, and no re-read found the pair.
+    _detections(monkeypatch, _box(40, 40))
+    pipeline = _Pipeline({40: "※R7.57-0.05"})
+
+    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT)
+
+    assert result["regions"] == []
+    assert [r["text"] for r in result["review_candidates"]] == ["※R7.57-0.05"]
+
+
+def test_dimension_line_ends_read_as_dashes_are_left_off_published_values(monkeypatch) -> None:
+    # A box cut through the dimension line broken around "1.79" and "197.89".
+    _detections(monkeypatch, _box(40, 40), _box(200, 41), _box(300, 42))
+    pipeline = _Pipeline({40: "1.79-", 41: "R0.1—", 42: "197.89 +56 -"})
+
+    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT)
+
+    assert [r["text"] for r in result["regions"]] == ["1.79", "R0.1"]
+    raw = {o["text"]: o["raw_text"] for o in result["candidate_outcomes"]}
+    assert raw["1.79"] == "1.79-"
+    # The whole-number deviation is a stacked pair read flat: checked by a person.
+    review = result["review_candidates"]
+    assert [r["text"] for r in review] == ["197.89 +56 -"]
+    assert review[0]["page_filter_rule"] == "implausible_deviation"
+
+
+def test_an_unsure_fragment_is_replaced_by_its_callout_read_line_by_line(monkeypatch) -> None:
+    # "※Ø8 +0.015/0 (H7)(#4421)" over "[Ø8 +0.024/+0.015 (p6)(KNOCK PIN)]",
+    # read flat as "Ø8" at 0.36: the value is the first line, the second a note.
+    upper, lower = "※Ø8 +0.015/0 (H7)(#4421)", "[Ø8 +0.024/+0.015 (p6)(KNOCK PIN)]"
+    lines = {"text": f"{upper} {lower}", "confidence": 0.7, "lines": 2, "texts": [upper, lower], "stacked": 2}
+    read = []
+
+    def read_lines(*_args, lines_only=False, **_kwargs):
+        # A sure read's box is read only for more lines; this one has none.
+        read.append(lines_only)
+        return None if lines_only else lines
+
+    monkeypatch.setattr(yolo_scan, "read_callout_lines", read_lines)
+    _detections(monkeypatch, _box(40, 40), _box(200, 41))
+    pipeline = _Pipeline({40: "Ø8", 41: "Ø8"})
+    pipeline.confidences = {40: 0.36}
+
+    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT)
+
+    # The sure "Ø8" is only asked whether its box holds more lines.
+    assert read == [False, True]
+    region = result["regions"][0]
+    assert region["text"] == f"{upper} {lower}"
+    assert (region["value"], region["inspection"], region["label"]) == ("※Ø8 +0.015/0", True, "Diameter")
+    assert region["annotations"] == ["H7", "#4421", "Ø8 +0.024/+0.015 (p6)(KNOCK PIN)"]
+    assert result["regions"][1]["text"] == "Ø8"
+
+
+def test_an_unsure_fragment_of_lines_that_do_not_read_goes_to_review(monkeypatch) -> None:
+    lines = {"text": "Ø8 0((H7) [08 KNOCK", "confidence": 0.5, "lines": 2, "texts": ["Ø8 0((H7)", "[08 KNOCK"], "stacked": 0}
+    monkeypatch.setattr(yolo_scan, "read_callout_lines", lambda *a, **k: lines)
+    _detections(monkeypatch, _box(40, 40))
+    pipeline = _Pipeline({40: "Ø8"})
+    pipeline.confidences = {40: 0.36}
+
+    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT)
+
+    assert result["regions"] == []
+    review = result["review_candidates"]
+    assert [(r["text"], r["page_filter_rule"]) for r in review] == [("Ø8 0((H7) [08 KNOCK", "unsure_fragment")]
+
+
+def _lines_for(monkeypatch, texts):
+    """The line reader finding ``texts`` in a box that holds more than one line."""
+    read = {"text": " ".join(texts), "confidence": 0.95, "lines": len(texts), "texts": texts, "stacked": 0}
+    monkeypatch.setattr(yolo_scan, "read_callout_lines", lambda *a, **k: read)
+
+
+def test_a_sure_read_of_one_line_takes_the_words_printed_over_it(monkeypatch) -> None:
+    # "(ALL AROUND)" over "R2(全周)", read flat as "2" at 0.9.
+    _lines_for(monkeypatch, ["(ALL AROUND)", "R2(全周)"])
+    _detections(monkeypatch, _box(40, 40))
+    pipeline = _Pipeline({40: "2"})
+    pipeline.confidences = {40: 0.9}
+
+    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT)
+
+    region = result["regions"][0]
+    assert region["text"] == "(ALL AROUND) R2(全周)"
+    assert (region["value"], region["annotations"]) == ("R2", ["ALL AROUND", "全周"])
+
+
+def test_a_neighbours_glyph_clipped_by_the_box_is_not_a_line_of_the_value(monkeypatch) -> None:
+    # The box round "0.76" clips the arrow and digit tops below it: "a".
+    _lines_for(monkeypatch, ["a", "-0.76"])
+    _detections(monkeypatch, _box(40, 40))
+    pipeline = _Pipeline({40: "0.76"})
+    pipeline.confidences = {40: 0.9}
+
+    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT)
+
+    assert [r["text"] for r in result["regions"]] == ["0.76"]

@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -312,11 +312,6 @@ def set_user_password_by_id(
     _revoke_user_sessions(session, user.id)
     session.flush()
     return user_record(user)
-
-
-def delete_expired_sessions(session: Session, *, before: datetime) -> int:
-    result = session.execute(delete(AuthSession).where(AuthSession.expires_at < before))
-    return int(result.rowcount or 0)
 
 
 def _revoke_user_sessions(session: Session, user_id: str) -> None:

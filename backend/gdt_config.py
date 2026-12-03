@@ -136,8 +136,3 @@ def get_config() -> GdtConfig:
         _config = load()
     return _config
 
-
-def reset_config() -> None:
-    """Drop the cached config — used by tests that patch the environment."""
-    global _config
-    _config = None

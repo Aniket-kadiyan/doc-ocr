@@ -113,10 +113,6 @@ def is_enabled(section: int) -> bool:
     return _BY_SECTION[section].enabled
 
 
-def enabled_rules() -> tuple[SpecRule, ...]:
-    return tuple(r for r in SPEC_RULES if r.enabled)
-
-
 def disabled_rules() -> tuple[SpecRule, ...]:
     return tuple(r for r in SPEC_RULES if not r.enabled)
 

@@ -24,7 +24,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-SUPPORTED_CAD_FORMATS = frozenset({"dwg", "dxf"})
 DEFAULT_MAX_CAD_BYTES = 128 * 1024 * 1024
 DEFAULT_CONVERT_TIMEOUT_SECONDS = 180
 

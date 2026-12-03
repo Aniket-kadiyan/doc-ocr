@@ -52,19 +52,3 @@ def digit_quality_score(text: str, confidence: float) -> float:
 
     return score
 
-
-def pick_best_candidate(
-    candidates: list[tuple[str, float]],
-) -> tuple[str, float]:
-    if not candidates:
-        return "", 0.0
-
-    best_text, best_conf = candidates[0]
-    best_score = digit_quality_score(best_text, best_conf)
-
-    for text, conf in candidates[1:]:
-        s = digit_quality_score(text, conf)
-        if s > best_score:
-            best_text, best_conf, best_score = text, conf, s
-
-    return best_text, best_conf

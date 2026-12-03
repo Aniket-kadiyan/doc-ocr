@@ -83,20 +83,6 @@ def get_configured_template_dir() -> Path:
     return Path(os.path.expandvars(raw)).expanduser()
 
 
-def load_json(file_path: str | Path) -> dict[str, Any]:
-    """Load and validate a JSON object from disk."""
-    path = Path(file_path)
-    if not path.exists():
-        raise FileNotFoundError(f"Source JSON not found: {path}")
-
-    with path.open("r", encoding="utf-8") as source_file:
-        result = json.load(source_file)
-
-    if not isinstance(result, dict):
-        raise ValueError("Invalid source JSON: expected a JSON object.")
-    return result
-
-
 def save_json(
     file_path: str | Path,
     data: dict[str, Any],
@@ -748,32 +734,3 @@ def save_checksheet_template(
         replaced=replaced,
     )
 
-
-def convert_ts2_file_to_checksheet(
-    *,
-    source_file_path: str | Path,
-    target_dir: str | Path,
-    target_file_name: str | None = None,
-    overwrite: bool = True,
-    created_by: str = CREATED_BY,
-    version: int = VERSION,
-) -> Path:
-    """Compatibility wrapper for the supplied converter's file-based API."""
-    source_path = Path(source_file_path)
-    source_json = load_json(source_path)
-    template_id = make_template_id_from_filename(source_path.name)
-    template = convert_ts2_json_to_checksheet(
-        source_json,
-        template_id=template_id,
-        template_name=make_template_name_from_id(template_id),
-        created_by=created_by,
-        version=version,
-    )
-    final_file_name = (
-        _portable_basename(target_file_name)
-        if target_file_name
-        else f"{template_id}.json"
-    )
-    target_path = Path(target_dir) / final_file_name
-    save_json(target_path, template, overwrite=overwrite)
-    return target_path

@@ -11,7 +11,6 @@ import io
 import json
 import logging
 import math
-import os
 import re
 from enum import Enum
 from functools import partial
@@ -509,6 +508,7 @@ async def recognize_region(
             image_bytes=raw,
             debug_dump=req_dump,
             debug_dump_force=req_force,
+            read_lines=True,
         )
     )
     dim_type = result.get("type") or classify_dimension(result["text"]).value

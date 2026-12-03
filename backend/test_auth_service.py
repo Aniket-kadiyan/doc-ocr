@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
-from auth_models import AuthSession, Base, User, utc_now
+from auth_models import AuthSession, Base, utc_now
 from auth_repository import create_user, get_user, set_user_active
 from auth_service import (
     MAX_FAILED_LOGINS,

@@ -16,7 +16,6 @@ import pytest
 from PIL import Image
 
 import fcf_parse as fcf
-import gdt_registry as reg
 
 pytest.importorskip("cv2")
 
@@ -439,7 +438,6 @@ def test_a_single_frame_counts_as_one_segment():
 
 def test_segment_counting_agrees_with_segment_splitting():
     """Both answers come from one helper so they cannot disagree."""
-    import numpy as np
 
     import gdt_detect
 
@@ -554,7 +552,7 @@ def test_an_unrivalled_modifier_in_the_trailing_zone_is_resolved_by_position() -
     """
     from unittest.mock import patch
 
-    from gdt_detect import Candidate, Detection, STATUS_AMBIGUOUS
+    from gdt_detect import Detection, STATUS_AMBIGUOUS
 
     cell = Image.new("RGB", (120, 40), "white")
 

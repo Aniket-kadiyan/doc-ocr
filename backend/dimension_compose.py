@@ -11,11 +11,9 @@ from PIL import Image
 
 from angle_utils import has_angle_marks, normalize_primes, parse_dms, strip_angle_tail
 from dimension_digits import normalize_cad_number_string
-from image_preprocess import is_vertical_dimension
 from symbol_normalize import fix_engineering_symbols_light
 from symbol_vision import DetectedSymbols
 from tolerance_utils import (
-    is_tolerance_pair,
     ocr_has_diameter_marker,
     ocr_has_explicit_plus_minus,
 )
@@ -129,7 +127,6 @@ def _has_phi_evidence(
     return symbols.diameter_score >= _PHI_SCORE_VISION_ONLY
 
 
-
 def compose_engineering_dimension(
     raw_ocr: str,
     image: Image.Image | None,
@@ -140,8 +137,6 @@ def compose_engineering_dimension(
     raw = (raw_ocr or "").strip()
     if not raw and not prefix_ocr.strip():
         return ComposedDimension("", "unknown", applied)
-
-    vertical = image is not None and is_vertical_dimension(image)
 
     combined = raw
     p = prefix_ocr.strip()

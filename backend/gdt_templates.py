@@ -55,11 +55,6 @@ MARGIN = 0.14
 #: between, say, parallelism and a filled block.
 STROKE_FRAC = 0.085
 
-#: The sizes a multi-scale pass tries by default, as a multiple of the
-#: estimated glyph height. A frame compartment is roughly square, so one size
-#: family serves every characteristic symbol.
-DEFAULT_SCALES: tuple[float, ...] = (0.72, 0.86, 1.0, 1.18, 1.4)
-
 
 class TemplateUnavailable(RuntimeError):
     """Raised when a template is requested on a host with no cv2."""
@@ -464,10 +459,6 @@ _BUILDERS: dict[str, Callable[[_Canvas], None]] = {
 }
 
 
-def template_names() -> tuple[str, ...]:
-    return tuple(sorted(_BUILDERS))
-
-
 def has_template(name: str) -> bool:
     return name in _BUILDERS
 
@@ -487,46 +478,3 @@ def render(name: str, size: int = 48, *, stroke: int | None = None) -> np.ndarra
 
 _CACHE: dict[tuple[str, int, int | None], np.ndarray] = {}
 
-
-def render_cached(name: str, size: int = 48, *, stroke: int | None = None) -> np.ndarray:
-    """:func:`render` memoised — a page scan re-requests the same few sizes."""
-    key = (name, max(8, int(size)), stroke)
-    hit = _CACHE.get(key)
-    if hit is None:
-        hit = render(name, size, stroke=stroke)
-        _CACHE[key] = hit
-    return hit.copy()
-
-
-def scales_for(height: int, scales: tuple[float, ...] = DEFAULT_SCALES) -> tuple[int, ...]:
-    """Template sizes to try for a glyph of roughly ``height`` pixels.
-
-    Deduplicated and floored at 10px: below that a template carries no
-    distinguishing detail and matching it is noise.
-    """
-    out: list[int] = []
-    for s in scales:
-        size = int(round(height * s))
-        if size >= 10 and size not in out:
-            out.append(size)
-    return tuple(out) or (10,)
-
-
-def contact_sheet(size: int = 48, columns: int = 8, pad: int = 6) -> np.ndarray:
-    """Every template tiled into one image, for eyeballing the geometry.
-
-    Used by ``scripts/gdt_contact_sheet.py`` and by the template test, which
-    checks each glyph actually puts ink down rather than checking pixels.
-    """
-    if cv2 is None:
-        raise TemplateUnavailable("cv2 is required to render GD&T templates")
-    names = template_names()
-    rows = (len(names) + columns - 1) // columns
-    cell = size + 2 * pad
-    sheet = np.full((rows * cell, columns * cell), BG, dtype=np.uint8)
-    for index, name in enumerate(names):
-        r, c = divmod(index, columns)
-        tile = render(name, size)
-        y, x = r * cell + pad, c * cell + pad
-        sheet[y : y + size, x : x + size] = tile
-    return sheet
