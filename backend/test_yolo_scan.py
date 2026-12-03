@@ -78,6 +78,18 @@ def test_reads_are_gated_into_values_review_and_other(monkeypatch) -> None:
     )
 
 
+def test_a_box_with_nothing_printed_in_it_is_not_reviewed(monkeypatch) -> None:
+    _detections(monkeypatch, _box(40, 43))
+    pipeline = _Pipeline({43: ""})
+    pipeline._run_text_detector = lambda image: []
+
+    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT)
+
+    assert result["review_candidates"] == []
+    assert [o["rule"] for o in result["candidate_outcomes"]] == ["nothing_printed"]
+    assert [o["state"] for o in result["candidate_outcomes"]] == ["excluded"]
+
+
 def test_european_decimals_read_the_comma_as_the_decimal_point(monkeypatch) -> None:
     _detections(monkeypatch, _box(40, 40), _box(200, 41))
     pipeline = _Pipeline({40: "Ø23,50", 41: "R1,50 0/-0,10"})

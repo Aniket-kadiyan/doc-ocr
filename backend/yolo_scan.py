@@ -24,7 +24,7 @@ from typing import Any, Callable, Mapping, Sequence
 from PIL import Image
 
 import callout_detector
-from callout_lines import read_callout_lines
+from callout_lines import read_callout_lines, text_boxes
 from phi_detector import TOPO_ACCEPT as PHI_TOPOLOGY_ACCEPT, detect_phi_topology
 from feature_classifier import classify_feature
 from ocr_pipeline import NOTES_MAX_PAGE_FRACTION, _centre_inside, _final_scan_counts, _inside_border
@@ -75,6 +75,7 @@ HARD_EXCLUSION_RULES = frozenset(
         "note_information",
         "document_metadata",
         "text_line_fragment",
+        "nothing_printed",
     }
 )
 
@@ -698,6 +699,17 @@ def scan_with_detector(
                     table_masks=table_masks,
                     page_size=image.size,
                 )
+                # The detector boxes blank strips between extension lines
+                # (turned 81810200044: 20 of 46 reviews). A read of nothing
+                # where the text detector finds no text either has nothing
+                # for a person to check; one it finds text in (a note block
+                # read sideways) is still reviewed.
+                if not read_text and not text_boxes(pipeline, crop)[1]:
+                    decision = PageValueFilterDecision(
+                        accepted=False,
+                        rule_name="nothing_printed",
+                        reason="The detector boxed an area with no text printed in it",
+                    )
                 fused = decision.accepted and (
                     _FUSED_DEVIATION.search(read_text) is not None
                     or _SIGNED_DEVIATION.search(read_text) is not None

@@ -369,6 +369,21 @@ def _signed_pair(upper: str, lower: str) -> tuple[str, str]:
     return upper, lower
 
 
+def text_boxes(
+    pipeline: Any, crop: Image.Image
+) -> tuple[Image.Image, list[tuple[int, int, int, int]]]:
+    """``crop`` padded white, and the text detector's boxes in it."""
+
+    padded = Image.new("RGB", (crop.width + 2 * DETECT_PAD, crop.height + 2 * DETECT_PAD), "white")
+    padded.paste(crop.convert("RGB"), (DETECT_PAD, DETECT_PAD))
+    boxes = [
+        (int(x), int(y), int(x + w), int(y + h))
+        for x, y, w, h, _conf in pipeline._run_text_detector(padded)
+        if w >= 4 and h >= 4
+    ]
+    return padded, boxes
+
+
 def read_callout_lines(
     pipeline: Any,
     crop: Image.Image,
@@ -398,13 +413,7 @@ def read_callout_lines(
     from image_preprocess import clahe_rgb
     from symbol_normalize import fix_engineering_symbols_light
 
-    padded = Image.new("RGB", (crop.width + 2 * DETECT_PAD, crop.height + 2 * DETECT_PAD), "white")
-    padded.paste(crop.convert("RGB"), (DETECT_PAD, DETECT_PAD))
-    boxes = [
-        (int(x), int(y), int(x + w), int(y + h))
-        for x, y, w, h, _conf in pipeline._run_text_detector(padded)
-        if w >= 4 and h >= 4
-    ]
+    padded, boxes = text_boxes(pipeline, crop)
     if not boxes:
         return None
     if lines_only:
