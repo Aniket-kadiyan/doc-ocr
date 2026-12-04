@@ -590,305 +590,315 @@ export function Toolbar({
         </div> */}
 
         <div className="qtracx-workspace-topbar">
-          <button
-            type="button"
-            onClick={toggleDrawer}
-            title={
-              drawerExpanded
-                ? "Collapse action drawer"
-                : "Expand action drawer"
-            }
-            aria-label={
-              drawerExpanded
-                ? "Collapse action drawer"
-                : "Expand action drawer"
-            }
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-          >
-            <ActionIcon name="menu" />
-          </button>
-
-          <ToolbarDivider />
-
-          <button
-            type="button"
-            onClick={onActivateCursor}
-            title="Cursor — normal canvas interaction"
-            aria-label="Activate normal canvas cursor"
-            aria-pressed={isCursorMode}
-            className={`qtracx-topbar-square ${isCursorMode
-                ? "border-blue-200 bg-blue-50 text-blue-700"
-                : ""
-              }`}
-          >
-            <ActionIcon name="cursor" />
-          </button>
-
-          <ToolbarDivider />
-
-          <button
-            type="button"
-            onClick={onZoomOut}
-            title="Zoom out"
-            className="qtracx-topbar-square"
-          >
-            −
-          </button>
-
-          <span className="min-w-[3.5rem] text-center text-xs font-semibold tabular-nums text-slate-600">
-            {Math.round(scale * 100)}%
-          </span>
-
-          <button
-            type="button"
-            onClick={onZoomIn}
-            title="Zoom in"
-            className="qtracx-topbar-square"
-          >
-            +
-          </button>
-
-          <ToolbarDivider />
-
-          <button
-            type="button"
-            onClick={onPrevPage}
-            disabled={
-              currentPage <= 1 ||
-              isProcessing ||
-              isSelectingScanArea
-            }
-            title="Previous page"
-            className="qtracx-topbar-square"
-          >
-            <ActionIcon name="previous" />
-          </button>
-
-          <span className="min-w-[5.5rem] text-center text-xs font-medium tabular-nums text-slate-600">
-            {currentPage} / {Math.max(totalPages, 1)}
-          </span>
-
-          <button
-            type="button"
-            onClick={onNextPage}
-            disabled={
-              currentPage >= totalPages ||
-              isProcessing ||
-              isSelectingScanArea
-            }
-            title="Next page"
-            className="qtracx-topbar-square"
-          >
-            <ActionIcon name="next" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onRotatePage}
-            disabled={
-              !canSaveProject ||
-              isProcessing ||
-              isSelectingScanArea ||
-              isDrawingValue
-            }
-            title={`Rotate current page clockwise (currently ${pageRotation}°)`}
-            aria-label={`Rotate current page clockwise. Current rotation ${pageRotation} degrees`}
-            className="qtracx-topbar-square"
-          >
-            <ActionIcon name="rotate" />
-          </button>
-
-          <ToolbarDivider />
-
-          <div ref={visibilityMenuRef} className="relative flex">
+          <div className="qtracx-topbar-controls">
             <button
               type="button"
-              onClick={toggleAllBalloons}
-              disabled={!canSaveProject || !hasBalloons}
+              onClick={toggleDrawer}
               title={
-                balloonsVisible
-                  ? "Hide all balloons and white out their values"
-                  : "Show all balloons"
+                drawerExpanded
+                  ? "Collapse action drawer"
+                  : "Expand action drawer"
               }
-              className={`qtracx-topbar-action rounded-r-none border-r-0 ${balloonsVisible
-                ? ""
-                : "border-blue-200 bg-blue-50 text-blue-700"
+              aria-label={
+                drawerExpanded
+                  ? "Collapse action drawer"
+                  : "Expand action drawer"
+              }
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            >
+              <ActionIcon name="menu" />
+            </button>
+
+            <ToolbarDivider />
+
+            <button
+              type="button"
+              onClick={onActivateCursor}
+              title="Cursor — normal canvas interaction"
+              aria-label="Activate normal canvas cursor"
+              aria-pressed={isCursorMode}
+              className={`qtracx-topbar-square ${isCursorMode
+                  ? "border-blue-200 bg-blue-50 text-blue-700"
+                  : ""
                 }`}
             >
-              <ActionIcon name="balloon" />
-              <span>
-                {balloonsVisible ? "Hide balloons" : "Show balloons"}
-              </span>
+              <ActionIcon name="cursor" />
+            </button>
+
+            <ToolbarDivider />
+
+            <button
+              type="button"
+              onClick={onZoomOut}
+              title="Zoom out"
+              className="qtracx-topbar-square"
+            >
+              −
+            </button>
+
+            <span className="min-w-[3.5rem] text-center text-xs font-semibold tabular-nums text-slate-600">
+              {Math.round(scale * 100)}%
+            </span>
+
+            <button
+              type="button"
+              onClick={onZoomIn}
+              title="Zoom in"
+              className="qtracx-topbar-square"
+            >
+              +
+            </button>
+
+            <ToolbarDivider />
+
+            <button
+              type="button"
+              onClick={onPrevPage}
+              disabled={
+                currentPage <= 1 ||
+                isProcessing ||
+                isSelectingScanArea
+              }
+              title="Previous page"
+              className="qtracx-topbar-square"
+            >
+              <ActionIcon name="previous" />
+            </button>
+
+            <span className="min-w-[5.5rem] text-center text-xs font-medium tabular-nums text-slate-600">
+              {currentPage} / {Math.max(totalPages, 1)}
+            </span>
+
+            <button
+              type="button"
+              onClick={onNextPage}
+              disabled={
+                currentPage >= totalPages ||
+                isProcessing ||
+                isSelectingScanArea
+              }
+              title="Next page"
+              className="qtracx-topbar-square"
+            >
+              <ActionIcon name="next" />
             </button>
 
             <button
               type="button"
-              onClick={() =>
-                setVisibilityOpen((current) => !current)
+              onClick={onRotatePage}
+              disabled={
+                !canSaveProject ||
+                isProcessing ||
+                isSelectingScanArea ||
+                isDrawingValue
               }
-              disabled={!canSaveProject || !hasBalloons}
-              aria-haspopup="menu"
-              aria-expanded={visibilityOpen}
-              title="More balloon visibility options"
-              className={`qtracx-topbar-action rounded-l-none px-2 ${visibilityOpen
+              title={`Rotate current page clockwise (currently ${pageRotation}°)`}
+              aria-label={`Rotate current page clockwise. Current rotation ${pageRotation} degrees`}
+              className="qtracx-topbar-square"
+            >
+              <ActionIcon name="rotate" />
+            </button>
+
+            <ToolbarDivider />
+
+            <div ref={visibilityMenuRef} className="relative flex">
+              <button
+                type="button"
+                onClick={toggleAllBalloons}
+                disabled={!canSaveProject || !hasBalloons}
+                title={
+                  balloonsVisible
+                    ? "Hide all balloons and white out their values"
+                    : "Show all balloons"
+                }
+                className={`qtracx-topbar-action rounded-r-none border-r-0 ${balloonsVisible
+                  ? ""
+                  : "border-blue-200 bg-blue-50 text-blue-700"
+                  }`}
+              >
+                <ActionIcon name="balloon" />
+                <span>
+                  {balloonsVisible ? "Hide balloons" : "Show balloons"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibilityOpen((current) => !current)
+                }
+                disabled={!canSaveProject || !hasBalloons}
+                aria-haspopup="menu"
+                aria-expanded={visibilityOpen}
+                title="More balloon visibility options"
+                className={`qtracx-topbar-action rounded-l-none px-2 ${visibilityOpen
+                  ? "border-blue-200 bg-blue-50 text-blue-700"
+                  : ""
+                  }`}
+              >
+                <svg
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="h-4 w-4"
+                >
+                  <path d="m5 7.5 5 5 5-5" />
+                </svg>
+                <span className="sr-only">
+                  More balloon visibility options
+                </span>
+              </button>
+
+              {visibilityOpen && (
+                <div
+                  role="menu"
+                  className="absolute left-0 top-[calc(100%+0.5rem)] z-[80] w-56 rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
+                >
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={okBalloonsVisible}
+                    disabled={!hasOkBalloons}
+                    onClick={() =>
+                      onSetOkBalloonsVisible(!okBalloonsVisible)
+                    }
+                    className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-4 w-4 items-center justify-center rounded border text-[10px] ${okBalloonsVisible
+                        ? "border-emerald-600 bg-emerald-600 text-white"
+                        : "border-slate-300 bg-white"
+                        }`}
+                    >
+                      {okBalloonsVisible ? "✓" : ""}
+                    </span>
+                    <span>Show OK values</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={reviewBalloonsVisible}
+                    disabled={!hasReviewBalloons}
+                    onClick={() =>
+                      onSetReviewBalloonsVisible(
+                        !reviewBalloonsVisible
+                      )
+                    }
+                    className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-4 w-4 items-center justify-center rounded border text-[10px] ${reviewBalloonsVisible
+                        ? "border-red-600 bg-red-600 text-white"
+                        : "border-slate-300 bg-white"
+                        }`}
+                    >
+                      {reviewBalloonsVisible ? "✓" : ""}
+                    </span>
+                    <span>Show review values</span>
+                  </button>
+
+                  <p className="mt-2 border-t border-slate-100 px-3 pt-2 text-xs text-slate-500">
+                    The main button controls both categories.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenBalloonFinder}
+              disabled={!canFindBalloon}
+              aria-haspopup="dialog"
+              className="qtracx-topbar-action"
+            >
+              <ActionIcon name="search" />
+              <span>Find balloon</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleProgress}
+              disabled={!hasProgressDetails}
+              title={
+                progressVisible
+                  ? "Hide scan progress and summary"
+                  : isScanRunning
+                    ? "Show scan progress"
+                    : "Show last scan summary"
+              }
+              className={`qtracx-topbar-action ${hasProgressDetails && !progressVisible
                 ? "border-blue-200 bg-blue-50 text-blue-700"
                 : ""
                 }`}
             >
-              <svg
-                viewBox="0 0 20 20"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-                className="h-4 w-4"
-              >
-                <path d="m5 7.5 5 5 5-5" />
-              </svg>
-              <span className="sr-only">
-                More balloon visibility options
+              <ActionIcon name="progress" />
+              <span>
+                {progressVisible
+                  ? "Hide progress"
+                  : isScanRunning
+                    ? "Show progress"
+                    : "Show summary"}
               </span>
             </button>
 
-            {visibilityOpen && (
-              <div
-                role="menu"
-                className="absolute left-0 top-[calc(100%+0.5rem)] z-[80] w-56 rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
-              >
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={okBalloonsVisible}
-                  disabled={!hasOkBalloons}
-                  onClick={() =>
-                    onSetOkBalloonsVisible(!okBalloonsVisible)
-                  }
-                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`flex h-4 w-4 items-center justify-center rounded border text-[10px] ${okBalloonsVisible
-                      ? "border-emerald-600 bg-emerald-600 text-white"
-                      : "border-slate-300 bg-white"
-                      }`}
-                  >
-                    {okBalloonsVisible ? "✓" : ""}
-                  </span>
-                  <span>Show OK values</span>
-                </button>
+            {(isDrawingValue ||
+              isSelectingScanArea ||
+              findingReferencePoints ||
+              findingGdtSymbols ||
+              (isProcessing && !isScanRunning)) && (
+                <ToolbarDivider />
+              )}
 
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={reviewBalloonsVisible}
-                  disabled={!hasReviewBalloons}
-                  onClick={() =>
-                    onSetReviewBalloonsVisible(
-                      !reviewBalloonsVisible
-                    )
-                  }
-                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`flex h-4 w-4 items-center justify-center rounded border text-[10px] ${reviewBalloonsVisible
-                      ? "border-red-600 bg-red-600 text-white"
-                      : "border-slate-300 bg-white"
-                      }`}
-                  >
-                    {reviewBalloonsVisible ? "✓" : ""}
-                  </span>
-                  <span>Show review values</span>
-                </button>
-
-                <p className="mt-2 border-t border-slate-100 px-3 pt-2 text-xs text-slate-500">
-                  The main button controls both categories.
-                </p>
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={onOpenBalloonFinder}
-            disabled={!canFindBalloon}
-            aria-haspopup="dialog"
-            className="qtracx-topbar-action"
-          >
-            <ActionIcon name="search" />
-            <span>Find balloon</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleProgress}
-            disabled={!hasProgressDetails}
-            title={
-              progressVisible
-                ? "Hide scan progress and summary"
-                : isScanRunning
-                  ? "Show scan progress"
-                  : "Show last scan summary"
-            }
-            className={`qtracx-topbar-action ${hasProgressDetails && !progressVisible
-              ? "border-blue-200 bg-blue-50 text-blue-700"
-              : ""
-              }`}
-          >
-            <ActionIcon name="progress" />
-            <span>
-              {progressVisible
-                ? "Hide progress"
-                : isScanRunning
-                  ? "Show progress"
-                  : "Show summary"}
-            </span>
-          </button>
-
-          {(isDrawingValue ||
-            isSelectingScanArea ||
-            findingReferencePoints ||
-            findingGdtSymbols ||
-            (isProcessing && !isScanRunning)) && (
-              <ToolbarDivider />
-            )}
-
-          <div className="flex min-w-0 items-center gap-2">
-            {isDrawingValue && (
-              <span className="whitespace-nowrap rounded-lg bg-blue-100 px-3 py-1.5 text-xs font-semibold text-blue-800">
-                Draw Value active
-              </span>
-            )}
-
-            {isSelectingScanArea && (
-              <span className="whitespace-nowrap rounded-lg bg-emerald-100 px-3 py-1.5 text-xs font-semibold text-emerald-800">
-                Selecting scan sections
-              </span>
-            )}
-
-            {findingReferencePoints && (
-              <span className="whitespace-nowrap text-xs font-medium text-teal-700">
-                Reading reference points…
-              </span>
-            )}
-
-            {findingGdtSymbols && (
-              <span className="whitespace-nowrap text-xs font-medium text-indigo-700">
-                Reading GD&amp;T symbols…
-              </span>
-            )}
-
-            {isProcessing &&
-              !isScanRunning &&
-              !findingReferencePoints &&
-              !findingGdtSymbols && (
-                <span className="whitespace-nowrap text-xs font-medium text-blue-700">
-                  {isRotatingPage ? "Rotating page…" : "Running OCR…"}
+            <div className="flex min-w-0 items-center gap-2">
+              {isDrawingValue && (
+                <span className="whitespace-nowrap rounded-lg bg-blue-100 px-3 py-1.5 text-xs font-semibold text-blue-800">
+                  Draw Value active
                 </span>
               )}
+
+              {isSelectingScanArea && (
+                <span className="whitespace-nowrap rounded-lg bg-emerald-100 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+                  Selecting scan sections
+                </span>
+              )}
+
+              {findingReferencePoints && (
+                <span className="whitespace-nowrap text-xs font-medium text-teal-700">
+                  Reading reference points…
+                </span>
+              )}
+
+              {findingGdtSymbols && (
+                <span className="whitespace-nowrap text-xs font-medium text-indigo-700">
+                  Reading GD&amp;T symbols…
+                </span>
+              )}
+
+              {isProcessing &&
+                !isScanRunning &&
+                !findingReferencePoints &&
+                !findingGdtSymbols && (
+                  <span className="whitespace-nowrap text-xs font-medium text-blue-700">
+                    {isRotatingPage ? "Rotating page…" : "Running OCR…"}
+                  </span>
+                )}
+            </div>
           </div>
+          {drawingName && (
+            <p
+              title={drawingName}
+              className="qtracx-topbar-filename truncate text-right text-xs font-medium text-slate-700"
+            >
+              {drawingName}
+            </p>
+          )}
         </div>
 
         <aside
@@ -901,14 +911,6 @@ export function Toolbar({
           <div className="qtracx-drawer-content">
             {drawerExpanded && (
               <p className="qtracx-drawer-group-title">Document</p>
-            )}
-            {drawerExpanded && drawingName && (
-              <p
-                title={drawingName}
-                className="truncate px-2 pb-2 text-xs font-medium text-slate-700"
-              >
-                {drawingName}
-              </p>
             )}
 
             <DrawerAction
