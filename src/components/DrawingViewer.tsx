@@ -185,11 +185,9 @@ const waitForBrowserPaint = () =>
 
 const legacyMigrationWarning = (orphanLabelCount: number) =>
   orphanLabelCount > 0
-    ? `${orphanLabelCount} legacy label${
-        orphanLabelCount === 1 ? "" : "s"
-      } had no associated value and ${
-        orphanLabelCount === 1 ? "was" : "were"
-      } not imported.`
+    ? `${orphanLabelCount} legacy label${orphanLabelCount === 1 ? "" : "s"
+    } had no associated value and ${orphanLabelCount === 1 ? "was" : "were"
+    } not imported.`
     : null;
 
 /**
@@ -304,12 +302,12 @@ export function DrawingViewer() {
       title: "Action could not be completed",
       action: scanOverlay
         ? {
-            label: "Dismiss scan overlay",
-            onClick: () => {
-              setScanOverlay(null);
-              setScanScope(null);
-            },
-          }
+          label: "Dismiss scan overlay",
+          onClick: () => {
+            setScanOverlay(null);
+            setScanScope(null);
+          },
+        }
         : undefined,
     });
     setSelectionError(null);
@@ -760,7 +758,7 @@ export function DrawingViewer() {
     setDocumentMetadata(recent.metadata);
     const rotations = normalizePageRotations(recent.pageRotations);
     setPageRotations(rotations);
-    setOpenFileName(recent.name);
+    setOpenFileName(recent.fileName);
     sourceFileRef.current = {
       fileName: recent.fileName,
       mimeType: file.type,
@@ -820,7 +818,7 @@ export function DrawingViewer() {
     setScanScope(null);
     setScanSummary(null);
     setProjectName(file.name.replace(/\.[^.]+$/, ""));
-    setOpenFileName(selected.name);
+    setOpenFileName(file.name);
     const fileType = isPdfKind(sourceKind) ? "pdf" : "image";
     sourceFileRef.current = {
       fileName: file.name,
@@ -1224,9 +1222,9 @@ export function DrawingViewer() {
       const manageProcessing = options.manageProcessing ?? true;
       const sectionLabel = options.sectionPosition
         ? "Section " +
-          options.sectionPosition.current +
-          " of " +
-          options.sectionPosition.total
+        options.sectionPosition.current +
+        " of " +
+        options.sectionPosition.total
         : "";
       if (manageProcessing) setIsProcessing(true);
       setSelectionError(null);
@@ -1317,12 +1315,12 @@ export function DrawingViewer() {
           onProgress: (progress) => {
             const displayedProgress = sectionLabel
               ? {
-                  ...progress,
-                  message: sectionLabel + " · " + progress.message,
-                  operationLabel: progress.operationLabel
-                    ? sectionLabel + " · " + progress.operationLabel
-                    : sectionLabel,
-                }
+                ...progress,
+                message: sectionLabel + " · " + progress.message,
+                operationLabel: progress.operationLabel
+                  ? sectionLabel + " · " + progress.operationLabel
+                  : sectionLabel,
+              }
               : progress;
             setScanProgress(displayedProgress);
             if (SCAN_DEBUG_OVERLAY_ENABLED && progress.overlay) {
@@ -1507,7 +1505,7 @@ export function DrawingViewer() {
           setSelectionError(
             options.sectionPosition
               ? sectionLabel +
-                  " stopped. Earlier completed sections remain saved; no results from this section were added."
+              " stopped. Earlier completed sections remain saved; no results from this section were added."
               : "Scan stopped. No balloons or review candidates were added."
           );
           return { status: "cancelled" };
@@ -1550,13 +1548,13 @@ export function DrawingViewer() {
     setScanProgress((current) =>
       current?.jobId === active.jobId
         ? {
-            ...current,
-            status: "cancelling",
-            stage: "cancelling",
-            message: "Stopping after the current OCR operation",
-            operationLabel: "Cancellation requested",
-            liveness: "cancelling",
-          }
+          ...current,
+          status: "cancelling",
+          stage: "cancelling",
+          message: "Stopping after the current OCR operation",
+          operationLabel: "Cancellation requested",
+          liveness: "cancelling",
+        }
         : current
     );
     try {
@@ -2032,8 +2030,7 @@ export function DrawingViewer() {
         );
       } else if (result.counts.ambiguous > 0) {
         setSelectionError(
-          `${result.counts.ambiguous} detection${
-            result.counts.ambiguous === 1 ? "" : "s"
+          `${result.counts.ambiguous} detection${result.counts.ambiguous === 1 ? "" : "s"
           } need review — see the GD&T panel.`
         );
       }
@@ -2085,10 +2082,10 @@ export function DrawingViewer() {
           rule:
             candidate.label || candidate.category
               ? {
-                  text: candidate.text,
-                  category: candidate.category ?? "",
-                  label: candidate.label ?? "",
-                }
+                text: candidate.text,
+                category: candidate.category ?? "",
+                label: candidate.label ?? "",
+              }
               : undefined,
         },
       });
@@ -2116,8 +2113,8 @@ export function DrawingViewer() {
       const next =
         action === "accepted"
           ? scanCandidatesRef.current.filter(
-              (candidate) => candidate.id !== candidateId
-            )
+            (candidate) => candidate.id !== candidateId
+          )
           : ignoreScanCandidate(scanCandidatesRef.current, candidateId);
       replaceScanCandidates(next);
       void saveScanCandidates(projectIdRef.current, next).catch(() => {
@@ -2130,13 +2127,13 @@ export function DrawingViewer() {
         setScanSummary((summary) =>
           summary
             ? {
-                ...summary,
-                reviewRequired:
-                  resolved.state === "review"
-                    ? Math.max(0, summary.reviewRequired - 1)
-                    : summary.reviewRequired,
-                added: summary.added + (action === "accepted" ? 1 : 0),
-              }
+              ...summary,
+              reviewRequired:
+                resolved.state === "review"
+                  ? Math.max(0, summary.reviewRequired - 1)
+                  : summary.reviewRequired,
+              added: summary.added + (action === "accepted" ? 1 : 0),
+            }
             : null
         );
       }
@@ -2554,7 +2551,7 @@ export function DrawingViewer() {
                           // When something is selected, fade the other values.
                           opacity={
                             (selectedId && !highlighted) ||
-                            selectedScanCandidateId !== null
+                              selectedScanCandidateId !== null
                               ? 0.15
                               : 1
                           }
