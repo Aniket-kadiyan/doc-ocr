@@ -109,10 +109,6 @@ class Field:
     def unreadable(cls, raw: str | None = None) -> "Field":
         return cls(value=None, state=UNREADABLE, confidence=0.0, raw=raw)
 
-    @classmethod
-    def not_applicable(cls) -> "Field":
-        return cls(value=None, state=NOT_APPLICABLE)
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "value": self.value,
@@ -759,6 +755,10 @@ DIVIDER_MARGIN_INK = 0.15
 #: included, joins the top rule to the bottom one: a divider, not a stroke.
 DIVIDER_FULL_SPAN = 0.95
 
+#: Longest break in a scanned divider that is still bridged, as a fraction of
+#: the frame height (at least 2 px are always bridged).
+DIVIDER_GAP_FRAC = 0.06
+
 
 @dataclass(frozen=True)
 class FrameStructure:
@@ -785,7 +785,20 @@ def _compartment_structure(binary: np.ndarray) -> FrameStructure:
     # the frame. Thresholding raw column ink does not work: the upright of a
     # "0" or a "5" fills most of a short compartment's height too, and a
     # tolerance of "0.05" was being split into four compartments.
-    vertical = _line_mask(binary, False, max(4, int(h * 0.8)))
+    # A scanned divider can break for a pixel or two: 81810200044 drops two
+    # rows across a whole 3px divider, so no column held a run of 0.8 of the
+    # height and "Ø0.05 | B" was one compartment. Such breaks are closed away
+    # from the top and bottom rules only: the gap between a tall glyph and a
+    # rule is its padding, and a bold "1" closed onto both rules split "Ø0.1".
+    closed = binary
+    if cv2 is not None:
+        bridge = max(3, int(h * DIVIDER_GAP_FRAC))
+        inset = max(2, int(h * DIVIDER_MARGIN_FRAC))
+        closed = binary.copy()
+        closed[inset : h - inset] = cv2.morphologyEx(
+            binary, cv2.MORPH_CLOSE, np.ones((bridge, 1), np.uint8)
+        )[inset : h - inset]
+    vertical = _line_mask(closed, False, max(4, int(h * 0.8)))
     column_ink = (vertical > 0).mean(axis=0)
     divider_cols = np.nonzero(column_ink >= 0.6)[0]
 
@@ -1261,7 +1274,13 @@ def _find_modifier_visually(
             unrivalled_box = (x, y, w, h)
             unrivalled_letter = letter
             continue
-        if family.startswith("ring") and trailing and not found.unresolved:
+        # A single closed ring with nothing in it is a 0 or an O: a circled
+        # modifier holds a letter, a component of its own or one that splits
+        # the ring's hole. 81810200044 draws 0 as a round octagon (21×23px),
+        # so "Ø0.05" reported a modifier it could not read and all 8 of its
+        # ◎ frames went to review.
+        empty_ring = topology.get("components") == 1 and topology.get("holes") == 1
+        if family.startswith("ring") and trailing and not empty_ring and not found.unresolved:
             ranked = [det.symbol_id, *(a.symbol_id for a in det.alternatives)]
             found.unresolved = True
             found.candidates = [

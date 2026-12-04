@@ -83,6 +83,9 @@ describe("limitValues", () => {
     expect(limitValues("66.16/65.41")).toEqual({ max: "66.16", min: "65.41" });
     expect(limitValues("Ø.501/.498(AS HEADED,")).toEqual({ max: "0.501", min: "0.498" });
     expect(deriveRange("Ø.501/.498")).toBe("");
+    expect(limitValues("2X Ø.501/.498")).toEqual({ max: "0.501", min: "0.498" });
+    // A pair after a nominal is deviations whose signs were lost.
+    expect(limitValues("Ø25 0.2/0.1")).toBeNull();
   });
 
   it("turns deviations on one side of the nominal into Min and Max", () => {

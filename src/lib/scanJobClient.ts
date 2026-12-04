@@ -493,7 +493,9 @@ export async function runScanJob({
           outcomeRule: candidate.pageFilterRule,
         }));
   const otherCandidates = mappedOutcomes.filter(
-    (candidate) => candidate.outcomeState === "excluded"
+    (candidate) =>
+      candidate.outcomeState === "excluded" &&
+      candidate.outcomeRule !== "nothing_printed"
   );
   const detected = Math.max(
     0,

@@ -22,6 +22,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from typing import Any, Callable, Mapping, Sequence
 
+import cv2
+import numpy as np
 from PIL import Image
 
 import callout_detector
@@ -64,6 +66,8 @@ ANNOTATED_MIN_CONFIDENCE = 0.6
 # "[Ø8 +0.024/+0.015 (p6)(KNOCK PIN)]". It is read line by line as well. On
 # 81810200044 and GEP5A34, 7 of 161 accepted reads fall below it.
 UNSURE_READ = 0.5
+LINE_AS_GLYPH = 0.7
+RECOVERY_MIN_CONFIDENCE = 0.8
 
 # The classic route's hard exclusions: a value here is never worth a review.
 HARD_EXCLUSION_RULES = frozenset(
@@ -222,6 +226,30 @@ def _context_crop(image: Image.Image, detection: callout_detector.Detection, *, 
     return context.rotate(180) if turned else context
 
 
+def _only_drawn_lines(context: Image.Image) -> bool:
+    """Only straight strokes cross the callout and extend outside its crop."""
+    gray = np.asarray(context.convert("L"))
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    box_height = context.height / (1 + 2 * CONTEXT_FRAC)
+    top = round((context.height - box_height) / 2)
+    bottom = round((context.height + box_height) / 2)
+    found = False
+    for index, (_, y, width, height, _) in enumerate(stats[1:count], 1):
+        if max(width, height) < 0.25 * box_height or y >= bottom or y + height <= top:
+            continue
+        if height < 1.5 * box_height:
+            return False
+        ys, xs = np.nonzero(labels[top:bottom] == index)
+        if len(xs) < 2:
+            return False
+        across, along = np.linalg.eigvalsh(np.cov(np.stack((xs, ys))))
+        if along <= 0 or across > 0.01 * along:
+            return False
+        found = True
+    return found
+
+
 def _restacked(
     pipeline: Any,
     crop: Image.Image,
@@ -257,6 +285,8 @@ def _state(text: str, decision: Any) -> tuple[str, str]:
 
     if decision.rule_name in HARD_EXCLUSION_RULES:
         return "excluded", decision.reason
+    if decision.rule_name in {"unsure_revealed", "revealed_residue"}:
+        return "review", decision.reason
     if not text:
         return "review", "The detector found a callout but recognition returned no text"
     if not decision.accepted:
@@ -379,6 +409,18 @@ def _shared_fraction(box: Mapping[str, float], other: Mapping[str, float]) -> fl
     h = min(box["y"] + box["height"], other["y"] + other["height"]) - max(box["y"], other["y"])
     smaller = min(box["width"] * box["height"], other["width"] * other["height"])
     return max(w, 0.0) * max(h, 0.0) / max(smaller, 1e-9)
+
+
+def _resembles_recovery_residue(
+    text: str, box: Mapping[str, float], outcomes: Sequence[Mapping[str, Any]],
+) -> bool:
+    compact = "".join(text.split())
+    return bool(compact) and any(
+        outcome["state"] == "eligible"
+        and _shared_fraction(box, outcome["bbox"]) > 0
+        and compact in "".join(outcome["text"].split())
+        for outcome in outcomes
+    )
 
 
 def _view_scopes(image: Image.Image, page_layout: Any) -> list[dict[str, float]]:
@@ -665,6 +707,8 @@ def scan_with_detector(
     def read_values(
         values: list[tuple[callout_detector.Detection, callout_detector.Detection]],
         pass_name: str,
+        *,
+        recovered: bool = False,
     ) -> None:
         nonlocal total
         total += len(values)
@@ -695,7 +739,7 @@ def scan_with_detector(
                     crops,
                     batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
                 )
-            for number, ((_, detection), read, (crop, settled), raw) in enumerate(
+            for number, ((detail_box, detection), read, (crop, settled), raw) in enumerate(
                 zip(batch, reads, views, cut), start=first
             ):
                 with trace_span(f"{pass_name} object processing", first_object=number, object_count=1):
@@ -712,12 +756,17 @@ def scan_with_detector(
                         table_masks=table_masks,
                         page_size=image.size,
                     )
-                    # The detector boxes blank strips between extension lines
-                    # (turned 81810200044: 20 of 46 reviews). A read of nothing
-                    # where the text detector finds no text either has nothing
-                    # for a person to check; one it finds text in (a note block
-                    # read sideways) is still reviewed.
-                    if not read_text and not text_boxes(pipeline, crop)[1]:
+                    # Keep unread ink in Review unless the detail image
+                    # confirms that the box is blank or contains only lines.
+                    unread = not read_text and not text_boxes(pipeline, crop)[1]
+                    unsure_digit = (
+                        decision.rule_name == "ambiguous_single_character"
+                        and float(read.get("confidence") or 0.0) < LINE_AS_GLYPH
+                    )
+                    if (unread or unsure_digit) and (
+                        (unread and crop.convert("L").getextrema()[0] == 255)
+                        or _only_drawn_lines(_context_crop(detail, detail_box, turned=False))
+                    ):
                         decision = PageValueFilterDecision(
                             accepted=False,
                             rule_name="nothing_printed",
@@ -789,7 +838,7 @@ def scan_with_detector(
                             pipeline,
                             crop,
                             upright=detection.upright and not rejected,
-                            context=_context_crop(detail, detection, turned=crop is not raw),
+                            context=_context_crop(detail, detail_box, turned=crop is not raw),
                             lines_only=partial,
                         )
                     if lines is not None:
@@ -865,6 +914,19 @@ def scan_with_detector(
                             reason="An annotated value read too unsurely, or as a flattened pair, to publish unchecked",
                         )
                     text = candidate.text.strip()
+                    if recovered and decision.accepted:
+                        if confidence < RECOVERY_MIN_CONFIDENCE:
+                            decision = PageValueFilterDecision(
+                                accepted=False,
+                                rule_name="unsure_revealed",
+                                reason="Low-confidence callout found during masked recovery",
+                            )
+                        elif _resembles_recovery_residue(text, detection.bbox(), candidate_outcomes):
+                            decision = PageValueFilterDecision(
+                                accepted=False,
+                                rule_name="revealed_residue",
+                                reason="Possible fragment left by an overlapping callout",
+                            )
                     state, reason = _state(text, decision)
                     # Published as the gate judged it: the ends of a dimension line
                     # the box cut through read as dashes ("1.79-", "R0.1—") and the
@@ -1005,7 +1067,7 @@ def scan_with_detector(
             revealed.append((d, p))
     revealed = prepared(revealed)
     found += revealed
-    read_values(revealed, "Recovery")
+    read_values(revealed, "Recovery", recovered=True)
 
     report(
         stage="notes",
