@@ -285,6 +285,7 @@ export function Toolbar({
   canSaveProject,
   referenceTables,
   scanCandidates,
+  fileName,
 }: ToolbarProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const visibilityMenuRef = useRef<HTMLDivElement>(null);
@@ -294,6 +295,7 @@ export function Toolbar({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [progressVisible, setProgressVisibleState] = useState(true);
   const [visibilityOpen, setVisibilityOpen] = useState(false);
+  const drawingName = fileName?.replace(/\.[^.]+$/, "");
 
   useEffect(() => {
     setDrawerExpanded(
@@ -602,11 +604,10 @@ export function Toolbar({
             title="Cursor — normal canvas interaction"
             aria-label="Activate normal canvas cursor"
             aria-pressed={isCursorMode}
-            className={`qtracx-topbar-square ${
-              isCursorMode
+            className={`qtracx-topbar-square ${isCursorMode
                 ? "border-blue-200 bg-blue-50 text-blue-700"
                 : ""
-            }`}
+              }`}
           >
             <ActionIcon name="cursor" />
           </button>
@@ -698,8 +699,8 @@ export function Toolbar({
                   : "Show all balloons"
               }
               className={`qtracx-topbar-action rounded-r-none border-r-0 ${balloonsVisible
-                  ? ""
-                  : "border-blue-200 bg-blue-50 text-blue-700"
+                ? ""
+                : "border-blue-200 bg-blue-50 text-blue-700"
                 }`}
             >
               <ActionIcon name="balloon" />
@@ -718,8 +719,8 @@ export function Toolbar({
               aria-expanded={visibilityOpen}
               title="More balloon visibility options"
               className={`qtracx-topbar-action rounded-l-none px-2 ${visibilityOpen
-                  ? "border-blue-200 bg-blue-50 text-blue-700"
-                  : ""
+                ? "border-blue-200 bg-blue-50 text-blue-700"
+                : ""
                 }`}
             >
               <svg
@@ -757,8 +758,8 @@ export function Toolbar({
                   <span
                     aria-hidden="true"
                     className={`flex h-4 w-4 items-center justify-center rounded border text-[10px] ${okBalloonsVisible
-                        ? "border-emerald-600 bg-emerald-600 text-white"
-                        : "border-slate-300 bg-white"
+                      ? "border-emerald-600 bg-emerald-600 text-white"
+                      : "border-slate-300 bg-white"
                       }`}
                   >
                     {okBalloonsVisible ? "✓" : ""}
@@ -781,8 +782,8 @@ export function Toolbar({
                   <span
                     aria-hidden="true"
                     className={`flex h-4 w-4 items-center justify-center rounded border text-[10px] ${reviewBalloonsVisible
-                        ? "border-red-600 bg-red-600 text-white"
-                        : "border-slate-300 bg-white"
+                      ? "border-red-600 bg-red-600 text-white"
+                      : "border-slate-300 bg-white"
                       }`}
                   >
                     {reviewBalloonsVisible ? "✓" : ""}
@@ -809,8 +810,8 @@ export function Toolbar({
                   : "Show last scan summary"
             }
             className={`qtracx-topbar-action ${hasProgressDetails && !progressVisible
-                ? "border-blue-200 bg-blue-50 text-blue-700"
-                : ""
+              ? "border-blue-200 bg-blue-50 text-blue-700"
+              : ""
               }`}
           >
             <ActionIcon name="progress" />
@@ -877,6 +878,14 @@ export function Toolbar({
           <div className="qtracx-drawer-content">
             {drawerExpanded && (
               <p className="qtracx-drawer-group-title">Document</p>
+            )}
+            {drawerExpanded && drawingName && (
+              <p
+                title={drawingName}
+                className="truncate px-2 pb-2 text-xs font-medium text-slate-700"
+              >
+                {drawingName}
+              </p>
             )}
 
             <DrawerAction
