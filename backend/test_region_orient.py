@@ -1,6 +1,5 @@
 """Rotation-aware region detection: coordinate mapping + slant detection."""
 
-import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 

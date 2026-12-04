@@ -122,12 +122,6 @@ def _unwrap_result(obj: Any) -> Any:
     return obj
 
 
-def unwrap_paddle_result(obj: Any) -> Any:
-    """Public wrapper used by standalone PaddleOCR module integrations."""
-
-    return _unwrap_result(obj)
-
-
 def extract_text_recognition_result(obj: Any) -> tuple[str, float]:
     """Return one standalone ``TextRecognition`` result as text/confidence."""
 

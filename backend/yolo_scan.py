@@ -24,6 +24,7 @@ from typing import Any, Callable, Mapping, Sequence
 from PIL import Image
 
 import callout_detector
+from callout_lines import read_callout_lines, text_boxes
 from phi_detector import TOPO_ACCEPT as PHI_TOPOLOGY_ACCEPT, detect_phi_topology
 from feature_classifier import classify_feature
 from ocr_pipeline import NOTES_MAX_PAGE_FRACTION, _centre_inside, _final_scan_counts, _inside_border
@@ -33,7 +34,13 @@ from page_scan import (
     bbox_intersects_scope,
     overlaps_existing_value,
 )
-from page_value_filters import PageValueCandidate, evaluate_page_value
+from page_value_filters import (
+    PageValueCandidate,
+    PageValueFilterDecision,
+    evaluate_page_value,
+    normalize_page_value_text,
+    split_annotated_value,
+)
 
 # The first batch is small so the first balloons reach the client in about
 # two seconds; later batches use the recogniser's normal batch size.
@@ -42,6 +49,19 @@ FIRST_BATCH_SIZE = 6
 # value. Every crop in a recogniser batch is padded to the widest, so prose
 # read early slows the values around it; it is read last instead.
 PROSE_MIN_ASPECT = 6.0
+# A read with no number this sure of itself is plain text, not a squashed
+# two-row callout: on 81810200044 every such read at 0.9 or more was right,
+# and every one the line-by-line read repaired was below 0.65.
+CONFIDENT_TEXT_READ = 0.9
+# An annotated value read less surely than this goes to review. On 81810200044
+# every correct one read at 0.61 or more: a stacked pair's lone "0" is the
+# recogniser's weakest read, and it sets the line reader's confidence.
+ANNOTATED_MIN_CONFIDENCE = 0.6
+# An accepted read this unsure may be a fragment of a callout the line read
+# could not make out: "Ø8" at 0.36 for "※Ø8 +0.015/0 (H7)(#4421)" over
+# "[Ø8 +0.024/+0.015 (p6)(KNOCK PIN)]". It is read line by line as well. On
+# 81810200044 and GEP5A34, 7 of 161 accepted reads fall below it.
+UNSURE_READ = 0.5
 
 # The classic route's hard exclusions: a value here is never worth a review.
 HARD_EXCLUSION_RULES = frozenset(
@@ -55,6 +75,7 @@ HARD_EXCLUSION_RULES = frozenset(
         "note_information",
         "document_metadata",
         "text_line_fragment",
+        "nothing_printed",
     }
 )
 
@@ -85,40 +106,148 @@ def _with_diameter(text: str, crop: Image.Image) -> str:
 # A limit dimension: its maximum over its minimum (".501/.498").
 _LIMIT_PAIR = re.compile(r"\d*[.,]\d+/\d*[.,]\d+$")
 # A read with nothing but a number in it ("66.161", "Ø.5018")...
+# The letters of a note: a note read alone has two or more ("TYP", "全周").
+_NOTE_WORD = re.compile(r"[#A-Za-z\u3040-\u30ff\u3400-\u9fff]")
 _BARE_READ = re.compile(r"[Ø⌀R]?[\d.,]+")
 # ...in a crop too narrow to hold it on one line was printed in two rows:
 # the flat read of "66.16" over "65.41". Single-line callouts fill more than
 # this width per character in crop heights.
 _ONE_LINE_FILL = 0.35
+# A read that lost most of its characters ("332" for "33.30" over "33.27")
+# fails that test, but a box this square around two or more digits, with
+# two bands of ink, is two rows all the same (".114" over ".104" as "44").
+_TWO_ROW_ASPECT = 2.0
+
+
+def _ink_rows(crop: Image.Image) -> int:
+    """Bands of ink across the crop's right part, where stacked limits sit
+    clear of the Ø that spans both rows. A band under a fifth of the crop's
+    height is a leader line or a speck, not text."""
+
+    gray = crop.convert("L").crop((int(crop.width * 0.35), 0, crop.width, crop.height))
+    darkest, lightest = gray.getextrema()
+    # Near the paper: faint scans print their text pale grey, and one dark
+    # speck would put a halfway mark below every stroke.
+    threshold = lightest - 0.3 * (lightest - darkest)
+    pixels = gray.load()
+    counts = [
+        sum(pixels[x, y] < threshold for x in range(gray.width)) for y in range(gray.height)
+    ]
+    # Tightly set rows leave no blank line between them, only a valley of
+    # anti-aliased edges and the odd descender.
+    floor = max(counts, default=0) * 0.08
+    inked = [count > floor for count in counts]
+    bands, run = 0, 0
+    for row in [*inked, False]:
+        if row:
+            run += 1
+            continue
+        if run >= crop.height * 0.2:
+            bands += 1
+        run = 0
+    return bands
 
 
 def _two_rows(text: str, crop: Image.Image) -> bool:
+    if _BARE_READ.fullmatch(text) is None:
+        return False
+    if crop.width < _ONE_LINE_FILL * len(text) * crop.height:
+        return True
     return (
-        _BARE_READ.fullmatch(text) is not None
-        and crop.width < _ONE_LINE_FILL * len(text) * crop.height
+        crop.width < _TWO_ROW_ASPECT * crop.height
+        and sum(c.isdigit() for c in text) >= 2
+        and _ink_rows(crop) >= 2
     )
 
 
 # A stacked pair read as one line glues its deviations into one number:
 # "Ø100" with "-0,012" over "-0,034" comes back as "Ø100-0.01208".
 _FUSED_DEVIATION = re.compile(r"\d\s*[+-]\s*\d*\.\d{4,}$")
+# A deviation after the value: the line read may have kept one of a stacked
+# pair and dropped the other ("39 +0.5" over "-0.2" reads "39+0.5").
+_SIGNED_DEVIATION = re.compile(r"\d\s*[+±-]\s*[.,]?\d")
 
 
-def _restacked(pipeline: Any, crop: Image.Image, read: Mapping[str, Any], european_decimals: bool) -> str:
+# The value at the start of a read, after its symbol: "Ø" "2.2" "±0.3".
+_NOMINAL = re.compile(r"([^\d.]*)(\d*\.?\d+)")
+
+
+def _keep_nominal_point(line_read: str, restacked: str) -> str:
+    """The re-read's deviations on the line read's value, where the finer
+    detection lost the value's decimal point: "2.2±0.3" re-read as
+    "2+0.3/0" is "2.2+0.3/0", and ".5-0.4" as "5+0/-0.4" is ".5+0/-0.4"."""
+
+    line, stack = _NOMINAL.match(line_read), _NOMINAL.match(restacked)
+    if line is None or stack is None:
+        return restacked
+    kept, lost = line.group(2), stack.group(2)
+    if "." in kept and "." not in lost and kept.replace(".", "").endswith(lost):
+        return restacked[: stack.start(2)] + kept + restacked[stack.end(2):]
+    return restacked
+
+
+def _right_way_up(crop: Image.Image, detection: callout_detector.Detection) -> tuple[Image.Image, bool]:
+    """A vertical box's crop turned the right way up, and whether that is known.
+
+    A vertical crop with decimal points is turned by where its points sit
+    (``point_vote``); one without stays as cut and unsettled, so the stacked
+    re-read still tries it both ways. Slanted boxes are cut reading rightward,
+    which is how slanted text runs, and stay unsettled too.
+    """
+
+    if detection.upright:
+        return crop, True
+    if abs(detection.angle) <= 45.0:
+        return crop, False
+    vote = callout_detector.point_vote(crop)
+    if vote < 0:
+        return crop.rotate(180), True
+    return crop, vote > 0
+
+
+# The page read around a box, past its long sides, in box heights: enough to
+# follow a line the box cuts through to its far edge.
+CONTEXT_FRAC = 0.5
+
+
+def _context_crop(image: Image.Image, detection: callout_detector.Detection, *, turned: bool) -> Image.Image:
+    """The box's crop with the page beyond its long sides, centred on it and
+    turned as the crop was, so the line reader can tell a neighbour the box
+    cuts through from the callout's own lines."""
+
+    grown = replace(detection, height=detection.height * (1.0 + 2.0 * CONTEXT_FRAC))
+    context = callout_detector.upright_crop(image, grown)
+    return context.rotate(180) if turned else context
+
+
+def _restacked(
+    pipeline: Any,
+    crop: Image.Image,
+    read: Mapping[str, Any],
+    european_decimals: bool,
+    turned: bool = False,
+) -> str:
     """Re-read a callout whose deviations sit stacked beside it, or "".
 
     One line read flattens "Ø5,27" with "+0,01" over "0" into "05,27*0.01";
     a finer detection inside the crop separates the parts by position.
+
+    A ``turned`` box (vertical or slanted) is cut along an angle that cannot
+    say which end the text starts from, so about half come out upside down,
+    and the text-line orientation model is no help on two-row crops. The
+    pattern's own geometry is: upside down, the deviations sit left of the
+    value and the smaller limit on top, so the wrong way never matches.
     """
 
-    text = pipeline._stacked_deviation_read(crop, dict(read)) or ""
-    # A deviation pair always carries a sign ("+0.01/0", "0/-0.02"); "0.500/0"
-    # is a cut-off crop whose parts were glued together.
-    if not (re.search(r"[+-]", text) or _LIMIT_PAIR.search(text)):
-        return ""
-    if european_decimals:
-        text = _DECIMAL_COMMA.sub(".", text)
-    return _with_diameter(text.strip(), crop)
+    for view in (crop, crop.rotate(180)) if turned else (crop,):
+        text = pipeline._stacked_deviation_read(view, dict(read)) or ""
+        # A deviation pair always carries a sign ("+0.01/0", "0/-0.02");
+        # "0.500/0" is a cut-off crop whose parts were glued together.
+        if re.search(r"[+-]", text) or _LIMIT_PAIR.search(text):
+            if european_decimals:
+                text = _DECIMAL_COMMA.sub(".", text)
+            return _with_diameter(text.strip(), view)
+    return ""
 
 
 def _state(text: str, decision: Any) -> tuple[str, str]:
@@ -546,12 +675,14 @@ def scan_with_detector(
             if not batch:
                 continue
             check_cancelled()
-            crops = [callout_detector.upright_crop(detail, d) for d, _ in batch]
+            cut = [callout_detector.upright_crop(detail, d) for d, _ in batch]
+            views = [_right_way_up(raw, d) for raw, (d, _) in zip(cut, batch)]
+            crops = [crop for crop, _settled in views]
             reads = pipeline._recognize_page_batch(
                 crops,
                 batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
             )
-            for (_, detection), read, crop in zip(batch, reads, crops):
+            for (_, detection), read, (crop, settled), raw in zip(batch, reads, views, cut):
                 read_text = str(read.get("text") or "")
                 if european_decimals:
                     read_text = _DECIMAL_COMMA.sub(".", read_text)
@@ -565,12 +696,31 @@ def scan_with_detector(
                     table_masks=table_masks,
                     page_size=image.size,
                 )
+                # The detector boxes blank strips between extension lines
+                # (turned 81810200044: 20 of 46 reviews). A read of nothing
+                # where the text detector finds no text either has nothing
+                # for a person to check; one it finds text in (a note block
+                # read sideways) is still reviewed.
+                if not read_text and not text_boxes(pipeline, crop)[1]:
+                    decision = PageValueFilterDecision(
+                        accepted=False,
+                        rule_name="nothing_printed",
+                        reason="The detector boxed an area with no text printed in it",
+                    )
                 fused = decision.accepted and (
-                    _FUSED_DEVIATION.search(read_text) is not None or _two_rows(read_text, crop)
+                    _FUSED_DEVIATION.search(read_text) is not None
+                    or _SIGNED_DEVIATION.search(read_text) is not None
+                    or _two_rows(read_text, crop)
                 )
-                if decision.rule_name == "invalid_engineering_value" or fused:
+                # A deviation coarser than its nominal ("197.89 +56") is a
+                # stacked pair read flat, as surely as an invalid read.
+                if decision.rule_name in ("invalid_engineering_value", "implausible_deviation") or fused:
                     check_cancelled()
-                    restacked = _restacked(pipeline, crop, read, european_decimals)
+                    restacked = _restacked(
+                        pipeline, crop, read, european_decimals, turned=not settled
+                    )
+                    if fused and restacked:
+                        restacked = _keep_nominal_point(read_text, restacked)
                     # An accepted read is replaced only by a real pair.
                     if restacked and (not fused or "/" in restacked):
                         retry = PageValueCandidate(text=restacked, bbox=detection.bbox())
@@ -583,18 +733,141 @@ def scan_with_detector(
                         if retry_decision.accepted:
                             candidate, decision = retry, retry_decision
                             candidates[-1] = retry
+                # The line read squashes a callout printed in two rows, or a
+                # pair stacked inside a line, into noise ("※10 +0.1/0
+                # (#4422キー溝)" over "(KEY WAY)" read "+"). Read line by line,
+                # only where the line read failed, or where an accepted read
+                # still looks like a flattened pair ("※R7.57-0.05" for "0"
+                # over "-0.05") and the restack found none. A confident read
+                # with no number in it is text read right ("(OVERALL LENGTH)"
+                # at 0.999); line by line it only gains a neighbour's fragment.
+                confidence = float(read.get("confidence") or 0.0)
+                confident_text = (
+                    decision.rule_name == "no_numeric_component" and confidence >= CONFIDENT_TEXT_READ
+                )
+                rejected = (
+                    not decision.accepted
+                    and decision.rule_name not in HARD_EXCLUSION_RULES
+                    and not confident_text
+                )
+                pair_lost = fused and "/" not in candidate.text
+                # A value with words read as one line may have lost a line of
+                # them ("25(#4421キー溝)" over "(KEY WAY)").
+                worded = decision.rule_name == "annotated_engineering_value"
+                unsure = decision.accepted and confidence < UNSURE_READ
+                # A read with no pair may be one line of several: "2" for
+                # "(ALL AROUND)" over "R2(全周)". The reader then reads only a
+                # box its text detector finds more than one line in.
+                partial = (
+                    decision.accepted
+                    and not (rejected or pair_lost or worded or unsure)
+                    and "/" not in candidate.text
+                )
+                lines, texts = None, []
+                if rejected or pair_lost or worded or unsure or partial:
+                    # Only the detector's upright boxes are known: the point
+                    # vote that settles a turned crop misjudges two rows. An
+                    # upright box that failed may be upside down (a page
+                    # turned 180°), so it is read both ways.
+                    lines = read_callout_lines(
+                        pipeline,
+                        crop,
+                        upright=detection.upright and not rejected,
+                        context=_context_crop(detail, detection, turned=crop is not raw),
+                        lines_only=partial,
+                    )
+                if lines is not None:
+                    texts = [_DECIMAL_COMMA.sub(".", t) if european_decimals else t for t in lines["texts"]]
+                    # The Ø the line read lost too ("085.21 +0.05/0").
+                    retry = PageValueCandidate(text=_with_diameter(" ".join(texts), crop), bbox=detection.bbox())
+
+                    def judge(text: str) -> PageValueFilterDecision:
+                        return evaluate_page_value(
+                            PageValueCandidate(text=text, bbox=detection.bbox()),
+                            page_candidates=[*candidates[:-1], retry],
+                            table_masks=table_masks,
+                            page_size=image.size,
+                        )
+
+                    retry_decision = judge(retry.text)
+                    # A callout over several lines that fails as a whole may be
+                    # one value with lines of words under or over it.
+                    lined = None if retry_decision.accepted else split_annotated_value(retry.text, texts)
+                    if lined is not None and judge(lined.value).accepted:
+                        retry_decision = PageValueFilterDecision(
+                            accepted=True,
+                            rule_name="annotated_engineering_value",
+                            reason="One value with lines of words printed with it",
+                        )
+                    # An accepted read is replaced only by an accepted read,
+                    # and a flattened one only by a pair.
+                    better = rejected or (
+                        retry_decision.accepted and ("/" in retry.text or not pair_lost)
+                    )
+                    if partial:
+                        # Only by lines that hold what was read or words: a
+                        # neighbour's glyph clipped by the box ("a" over
+                        # "0.76") is no line of the callout.
+                        digits = re.sub(r"\D", "", candidate.text)
+                        better = retry_decision.accepted and all(
+                            digits in re.sub(r"\D", "", line) or len(_NOTE_WORD.findall(line)) >= 2
+                            for line in texts
+                        ) and digits in re.sub(r"\D", "", retry.text)
+                    # An unsure read where the box holds more lines or a
+                    # stacked pair is a fragment of them ("Ø8" at 0.36):
+                    # checked by a person, with what the lines read.
+                    fragment = unsure and (lines["lines"] >= 2 or lines["stacked"])
+                    if better or fragment:
+                        decision = retry_decision if better else PageValueFilterDecision(
+                            accepted=False,
+                            rule_name="unsure_fragment",
+                            reason="An unsure read of part of a callout printed over lines",
+                        )
+                        candidate = candidates[-1] = retry
+                        confidence = lines["confidence"]
+                        read = {**read, "text": retry.text, "confidence": confidence}
+                    else:
+                        texts = []
+                # A value printed with words ("※10 +0.1/0 (#4422キー溝)") is
+                # published whole as read; its value, without the words, the
+                # inspection mark or the JIS count, is what gets labelled.
+                annotated = (
+                    split_annotated_value(candidate.text, texts)
+                    if decision.rule_name == "annotated_engineering_value"
+                    else None
+                )
+                # Still one deviation where a stacked pair was read flat
+                # ("※R7.57-0.05" for "0" over "-0.05"): the words passed, the
+                # value may not have.
+                still_flat = fused and "/" not in candidate.text
+                if annotated is not None and (
+                    still_flat or confidence < ANNOTATED_MIN_CONFIDENCE
+                ):
+                    decision = PageValueFilterDecision(
+                        accepted=False,
+                        rule_name="unsure_annotated_value",
+                        reason="An annotated value read too unsurely, or as a flattened pair, to publish unchecked",
+                    )
                 text = candidate.text.strip()
                 state, reason = _state(text, decision)
+                # Published as the gate judged it: the ends of a dimension line
+                # the box cut through read as dashes ("1.79-", "R0.1—") and the
+                # gate weighed the value without them. The raw read is kept.
+                if state == "eligible":
+                    text = normalize_page_value_text(text)
                 rule_counts[decision.rule_name] = rule_counts.get(decision.rule_name, 0) + 1
                 if state == "review" and decision.rule_name == "no_numeric_component":
                     text = ""
                 symbols = read.get("symbols_detected")
-                feature = classify_feature(text, symbols=symbols if isinstance(symbols, dict) else None)
+                feature = classify_feature(
+                    annotated.bare if annotated is not None else text,
+                    symbols=symbols if isinstance(symbols, dict) else None,
+                )
                 region = {
                     "candidate_id": f"Y{len(candidates):04d}",
                     "bbox": detection.bbox(),
                     "text": text,
-                    "confidence": float(read.get("confidence") or 0.0),
+                    "confidence": confidence,
                     "type": read.get("type"),
                     "category": feature.category,
                     "subtype": feature.subtype,
@@ -612,6 +885,8 @@ def scan_with_detector(
                     "page_filter_reason": decision.reason,
                     "review_reason": reason if state == "review" else "",
                 }
+                if annotated is not None:
+                    region.update(annotated.fields())
                 if not detection.upright:
                     region["oriented_box"] = detection.oriented_box()
                 if state == "eligible":

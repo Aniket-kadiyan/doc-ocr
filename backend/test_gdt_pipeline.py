@@ -447,8 +447,6 @@ def test_text_annotations_appear_in_the_serialized_payload():
 
 
 def test_scan_regions_publish_a_frame_as_one_gdt_balloon():
-    import fcf_parse
-
     scene = syn.build("frames")
     ocr = lambda image: ("0.5", 0.9)  # noqa: E731
     regions = pipeline.scan_regions(scene.image, ocr_fn=ocr)

@@ -268,32 +268,6 @@ class InkMap:
         wide[:, :-1] |= band[:, 1:]
         return bool(wide.mean(axis=0).max() >= RULE_COVERAGE)
 
-    def horizontal_rule(
-        self, x0: float, x1: float, y0: float, y1: float, margin: float = 0.0
-    ) -> bool:
-        """
-        Whether some row in [y0, y1] is inked across [x0, x1] and on past it.
-
-        With ``margin``, the same row must also be inked for ``margin``
-        beyond BOTH ends, each side judged on its own: a rule running past
-        the text either way, not an underline that starts where it starts.
-        """
-        cx0, cy0, cx1, cy1 = self._clip(x0 - margin, y0 - 1, x1 + margin, y1 + 1)
-        if cy1 - cy0 < 1 or cx1 - cx0 < 4:
-            return False
-        band = self.dark[cy0:cy1, cx0:cx1]
-        wide = band.copy()
-        wide[1:, :] |= band[:-1, :]
-        wide[:-1, :] |= band[1:, :]
-        inner0 = max(0, int(round(x0 - cx0)))
-        inner1 = max(inner0 + 1, int(round(x1 - cx0)))
-        covered = wide[:, inner0:inner1].mean(axis=1) >= RULE_COVERAGE
-        if margin > 0:
-            if inner0 < 1 or inner1 >= wide.shape[1]:
-                return False  # the page edge cuts the margin off
-            covered &= wide[:, :inner0].mean(axis=1) >= RULE_COVERAGE
-            covered &= wide[:, inner1:].mean(axis=1) >= RULE_COVERAGE
-        return bool(covered.any())
 
     def _run_end(self, row: int, start: int, step: int) -> int:
         """Walk a dark row from ``start`` until it ends (gaps of 2px bridged)."""

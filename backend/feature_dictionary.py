@@ -96,8 +96,6 @@ GDT_KEYWORDS: dict[str, str] = {
     "ECCENTRICITY": "Concentricity",
 }
 
-# Material-condition modifiers seen inside feature control frames.
-FCF_MODIFIERS = frozenset({"Ⓜ", "Ⓛ", "Ⓢ", "(M)", "(L)", "(S)", "MMC", "LMC", "RFS"})
 
 # ── Keyword tables per category ──────────────────────────────────────────────
 HOLE_MODIFIERS = frozenset(

@@ -314,6 +314,34 @@ def test_a_dimensioned_view_is_not_a_table_even_with_text_in_every_cell() -> Non
     assert not any(_contains(mask, 370, 130) for mask in detect_table_masks(image))
 
 
+def _sparse_grid(arrowed_rows: int) -> Image.Image:
+    """Text-height cells, half empty and the rest packed with text, as a title
+    block or a part view with callouts in a few of its cells looks."""
+    image = Image.new("RGB", (1200, 900), "white")
+    draw = ImageDraw.Draw(image)
+    x_values = (300, 440, 580, 720)
+    y_values = (300, 324, 348, 372, 396)
+    for x in x_values:
+        draw.line((x, y_values[0], x, y_values[-1]), fill="black", width=2)
+    for y in y_values:
+        draw.line((x_values[0], y, x_values[-1], y), fill="black", width=2)
+    for x in x_values[:-1]:
+        for y in y_values[1:3]:
+            draw.text((x + 6, y + 6), "R2 ALL AROUND 18", fill="black")
+    for y in y_values[:arrowed_rows]:
+        _arrow(draw, x_values[0] + 2, y, 1)
+        _arrow(draw, x_values[1] - 2, y, -1)
+    return image
+
+
+def test_a_sparse_grid_is_a_table_only_without_dimension_arrows() -> None:
+    """A few full cells average out over the empty ones, which on 81810200044
+    masked a part view and every callout in it; a title block has no arrows.
+    Here 10% of the edges are arrowed, under the dimensioned-view test's 13%."""
+    assert any(_contains(mask, 510, 360) for mask in detect_table_masks(_sparse_grid(0)))
+    assert not any(_contains(mask, 510, 360) for mask in detect_table_masks(_sparse_grid(3)))
+
+
 def test_text_touching_one_side_of_a_rule_is_not_an_arrowhead() -> None:
     """A glyph against a table rule sits on one side; an arrowhead on both."""
     image = Image.new("RGB", (640, 420), "white")

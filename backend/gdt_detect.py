@@ -311,12 +311,6 @@ def _restore_hairline_marks(filtered: np.ndarray, raw: np.ndarray) -> np.ndarray
         out[window][member] = 255
     return out
 
-#: Share of ink pixels with no inked neighbour at all above which an image is
-#: treated as grainy. A clean render or a decent scan has almost none — every
-#: pixel of a stroke, however thin, touches the next one — while sensor noise
-#: is mostly lone pixels.
-GRAIN_ISOLATED_FRACTION = 0.02
-
 
 #: A clean render: of the pixels that are not ink, at least this share are
 #: blank paper (within a couple of grey levels of it). A scan, a blurred copy
@@ -367,19 +361,6 @@ def has_hairlines(gray: np.ndarray, filtered: np.ndarray, raw: np.ndarray) -> bo
         if float(removed[y : y + bh, x : x + bw][member].mean()) >= 0.5:
             return True
     return False
-
-
-def is_grainy(gray: np.ndarray) -> bool:
-    """Whether a white-on-black crop carries salt-and-pepper grain."""
-    if cv2 is None or gray.size == 0:
-        return False
-    _, ink = cv2.threshold(gray, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    total = int(ink.sum())
-    if total == 0:
-        return False
-    neighbours = cv2.filter2D(ink.astype(np.uint8), -1, np.ones((3, 3), np.uint8)) - ink
-    isolated = int(((ink == 1) & (neighbours == 0)).sum())
-    return isolated > GRAIN_ISOLATED_FRACTION * total
 
 
 def binarize(gray: np.ndarray, *, clean: bool = True) -> np.ndarray:
@@ -454,17 +435,6 @@ def binarize(gray: np.ndarray, *, clean: bool = True) -> np.ndarray:
     # here instead was tried and let scanner noise through to the glyph pass:
     # the false-positive rate on the noisy benchmark went from 13% to 98%.
     return despeckle(out) if clean else out
-
-
-def _upscale(gray: np.ndarray, factor: float) -> tuple[np.ndarray, float]:
-    if cv2 is None or factor <= 1.0:
-        return gray, 1.0
-    h, w = gray.shape[:2]
-    out = cv2.resize(
-        gray, (max(1, int(w * factor)), max(1, int(h * factor))),
-        interpolation=cv2.INTER_CUBIC,
-    )
-    return out, factor
 
 
 # ── Topology: what family is this mark? ──────────────────────────────────────
@@ -644,7 +614,6 @@ def analyze_topology(gray: np.ndarray) -> Topology:
     return topo
 
 
-
 #: Which symbols each topology family makes *likely*. This is a prior, not a
 #: gate. An earlier version used it as a hard filter and the result was that a
 #: glyph whose topology was misread could never be recognized at all, however
@@ -697,26 +666,6 @@ FAMILY_CANDIDATES: dict[str, tuple[str, ...]] = {
         "parting_line",
     ),
 }
-
-#: Score multiplier for a symbol the topology agrees with, and for one it does
-#: not. The penalty is mild on purpose — topology on a 12px scanned glyph is
-#: the least reliable signal in the stack.
-FAMILY_BONUS = 1.08
-FAMILY_PENALTY = 0.82
-
-
-def family_prior(topology: Topology, symbol_id: str) -> float:
-    """How much the measured topology favours this symbol.
-
-    Retained for diagnostics and for callers that want it, but **not applied
-    to scores** — see the note on :func:`score_candidates`. Measuring it was
-    worthwhile: it is what showed the hole-counting to be unreliable on small
-    glyphs in the first place.
-    """
-    expected = FAMILY_CANDIDATES.get(topology.family, ())
-    if not expected:
-        return 1.0
-    return FAMILY_BONUS if symbol_id in expected else FAMILY_PENALTY
 
 
 # ── Template matching ────────────────────────────────────────────────────────
@@ -868,31 +817,6 @@ def compare_normalized(norm: np.ndarray, template_name: str) -> float:
     return (1.0 - INTERIOR_WEIGHT) * full + INTERIOR_WEIGHT * inner
 
 
-def match_template(
-    gray: np.ndarray, template_name: str, *, scales: Sequence[int] | None = None
-) -> tuple[float, tuple[int, int, int, int] | None]:
-    """Sliding-window multi-scale peak — for *locating* a glyph, not naming one.
-
-    Kept for the frame pass, which needs to know where in a compartment a mark
-    sits. Classification goes through :func:`compare_normalized`.
-    """
-    if cv2 is None or gray.size == 0 or not tpl.has_template(template_name):
-        return 0.0, None
-    h, w = gray.shape[:2]
-    sizes = tuple(scales) if scales else tpl.scales_for(min(h, w))
-    best, best_box = 0.0, None
-    for size in sizes:
-        if size > h or size > w:
-            continue
-        template = tpl.render_cached(template_name, size)
-        res = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
-        _, peak, _, loc = cv2.minMaxLoc(res)
-        if peak > best:
-            best = float(peak)
-            best_box = (int(loc[0]), int(loc[1]), size, size)
-    return best, best_box
-
-
 #: Symbols that share one template, so a template score cannot separate them.
 #: Counterbore and spotface are drawn identically — only an "SF" annotation
 #: tells them apart — and profile-of-a-line is the arc-length glyph.
@@ -923,7 +847,6 @@ def score_candidates(
     penalised out of first place. The shape comparison is the more reliable
     signal of the two, and it is left to speak for itself.
     """
-    cfg = config or get_config()
     norm, _ = normalize_glyph(gray)
     if norm is None:
         return []
@@ -1007,7 +930,6 @@ def ring_interior_px(gray: np.ndarray) -> int | None:
     if box is None:
         return None
     return int(max(box[2], box[3]))
-
 
 
 # ── OCR normalization ────────────────────────────────────────────────────────
@@ -1277,7 +1199,6 @@ def classify_crop(
         warnings=warnings,
         evidence={"topology": topo.to_dict(), **best.evidence},
     )
-
 
 
 # ── Finding glyph-sized marks in a region ────────────────────────────────────

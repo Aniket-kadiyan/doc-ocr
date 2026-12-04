@@ -12,7 +12,7 @@ its axis-aligned box otherwise.
 from __future__ import annotations
 
 import math
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
 Point = tuple[float, float]
 Polygon = list[Point]
@@ -144,7 +144,3 @@ def region_center(region: dict[str, Any]) -> Point:
         sum(p[0] for p in poly) / len(poly),
         sum(p[1] for p in poly) / len(poly),
     )
-
-
-def polygons_of(regions: Iterable[dict[str, Any]]) -> list[Polygon]:
-    return [region_polygon(r) for r in regions]

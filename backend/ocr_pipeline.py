@@ -1435,37 +1435,6 @@ class OcrPipeline:
             bbox = bbox_from_oriented_to_original(bbox, iw, ih)
         return bbox
 
-    @staticmethod
-    def _text_bbox_plausible(
-        text_bbox: dict[str, float],
-        union_bbox: dict[str, float],
-    ) -> bool:
-        """
-        Reject tight boxes that sit outside or dwarf the cluster union — a
-        common failure mode on vertical CAD text where det finds a stray tick.
-        """
-        tx0, ty0 = text_bbox["x"], text_bbox["y"]
-        tx1 = tx0 + text_bbox["width"]
-        ty1 = ty0 + text_bbox["height"]
-        ux0, uy0 = union_bbox["x"], union_bbox["y"]
-        ux1 = ux0 + union_bbox["width"]
-        uy1 = uy0 + union_bbox["height"]
-
-        ix0, iy0 = max(tx0, ux0), max(ty0, uy0)
-        ix1, iy1 = min(tx1, ux1), min(ty1, uy1)
-        if ix1 <= ix0 or iy1 <= iy0:
-            return False
-
-        inter = (ix1 - ix0) * (iy1 - iy0)
-        tb_area = max(text_bbox["width"] * text_bbox["height"], 1.0)
-        ub_area = max(union_bbox["width"] * union_bbox["height"], 1.0)
-        if inter / tb_area < 0.45:
-            return False
-        if inter / ub_area < 0.08:
-            return False
-        if tb_area < 0.15 * ub_area and union_bbox["height"] > union_bbox["width"] * 1.3:
-            return False
-        return True
 
     def detect_regions(
         self,
@@ -3349,7 +3318,6 @@ class OcrPipeline:
             union_bbox,
         )
         from segment_quality import (
-            count_dimension_values,
             has_dimension_value,
             is_segment_worthy,
             strip_foreign_glyphs,
@@ -4596,11 +4564,39 @@ class OcrPipeline:
         """
         from image_preprocess import cad_ink_to_gray
         from segment_quality import is_segment_worthy
-        from stacked_tolerance import stacked_deviation_text, stacked_limit_text
+        from stacked_tolerance import (
+            stacked_deviation_text,
+            stacked_limit_text,
+            value_contradicts_line,
+            with_leading_points,
+        )
 
-        parts = self._paddle_det_boxes(cad_ink_to_gray(crop).convert("RGB"))
-        # Or a limit dimension: its maximum written over its minimum.
-        raw = stacked_deviation_text(parts) or stacked_limit_text(parts)
+        line_read = str(res.get("text") or "")
+        gray = np.asarray(crop.convert("L"))
+
+        def assembled(parts: list[dict[str, Any]]) -> str | None:
+            deviation = stacked_deviation_text(parts)
+            if deviation and value_contradicts_line(deviation.rsplit(" ", 1)[0], line_read):
+                deviation = None
+            # Or a limit dimension: its maximum written over its minimum.
+            return deviation or stacked_limit_text(parts)
+
+        ink = cad_ink_to_gray(crop).convert("RGB")
+        passes = [self._paddle_det_boxes(ink)]
+        raw = assembled(passes[0])
+        if not raw:
+            # A small crop blown up past the detector's comfort finds no
+            # text at all (".114" over ".104" came back as one "7"), splits
+            # a row ("98.95" as "98" "3.95") or drops a glyph; half the scale
+            # reads it.
+            passes.append(self._paddle_det_boxes(ink, target_long_edge=550))
+            raw = assembled(passes[1])
+        # Last, limits whose leading points (".114" over ".104") the detector
+        # dropped at both scales.
+        for parts in passes:
+            if raw:
+                break
+            raw = stacked_limit_text(with_leading_points(parts, gray))
         if not raw:
             return None
         symbols = DetectedSymbols(**(res.get("symbols_detected") or {}))
@@ -7669,6 +7665,7 @@ class OcrPipeline:
         compute_text_bbox: bool = True,
         max_paddle_predictions: int | None = None,
         allow_prefix_ocr: bool = True,
+        read_lines: bool = False,
     ) -> dict[str, Any]:
         pipeline_started = perf_counter()
         paddle_timings: list[dict[str, Any]] = []
@@ -7859,6 +7856,32 @@ class OcrPipeline:
         text = composed.text
         engine = "paddleocr+compose" if composed.applied else "paddleocr"
 
+        # A drawn box around a callout printed in two rows: the flat read
+        # orders a vertical callout's lines by which way it was turned
+        # ("(KEY WAY)※10..."), and flattens a pair stacked inside a line
+        # ("+0.1" over "0" as "+0¹"). Read line by line instead.
+        annotated = None
+        if read_lines:
+            from callout_lines import read_callout_lines
+            from page_value_filters import split_annotated_value
+
+            # The drawn pixels, only turned: the page scan reads its crops at
+            # the drawing's resolution, and the same callout must read the same
+            # way in both. A horizontal box is upright; a vertical one may
+            # read either way.
+            lines = read_callout_lines(
+                self, primary_oriented(image), upright=not vertical, max_lines=None
+            )
+            if lines is not None:
+                text = lines["text"]
+                confidence = min(confidence, lines["confidence"])
+                engine = "paddleocr+lines"
+            dumper.stage("callout_lines", lines or {})
+            # The page scan's split: a value printed with words ("※10 +0.1/0
+            # (#4422キー溝) (KEY WAY)") keeps its text whole, says which part
+            # is the value, and is labelled by that value.
+            annotated = split_annotated_value(text, lines["texts"] if lines else ())
+
         # Dual-unit (inch [mm]) cross-check: the bracket is a redundant ×25.4
         # encoding of the primary, so it validates — and, when a digit was
         # misread, repairs — the read against the ratio a human would use. A
@@ -7976,10 +7999,14 @@ class OcrPipeline:
         # this a region reaches the UI with no category and the frontend falls
         # back to its text-only classifier, losing every rule that reads the
         # detected symbols.
-        feature = classify_feature(text, symbols=symbols_to_dict(symbols))
+        feature = classify_feature(
+            annotated.bare if annotated is not None else text, symbols=symbols_to_dict(symbols)
+        )
         result["category"] = feature.category
         result["subtype"] = feature.subtype
         result["label"] = feature.label
+        if annotated is not None:
+            result.update(annotated.fields())
 
         dump_path = dumper.finalize(result)
         result["debug_dump"] = {

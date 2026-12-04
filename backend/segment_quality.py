@@ -216,22 +216,6 @@ def _region_quality(region: dict) -> tuple:
     return (symbols, digits, len(t.strip()), float(region.get("confidence") or 0.0))
 
 
-def _overlap_frac(a: dict, b: dict) -> float:
-    """Intersection as a fraction of the *smaller* box (catches containment)."""
-    ax0, ay0 = a["x"], a["y"]
-    ax1, ay1 = ax0 + a["width"], ay0 + a["height"]
-    bx0, by0 = b["x"], b["y"]
-    bx1, by1 = bx0 + b["width"], by0 + b["height"]
-    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
-    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
-    if ix1 <= ix0 or iy1 <= iy0:
-        return 0.0
-    inter = (ix1 - ix0) * (iy1 - iy0)
-    area_a = max((ax1 - ax0) * (ay1 - ay0), 1.0)
-    area_b = max((bx1 - bx0) * (by1 - by0), 1.0)
-    return inter / min(area_a, area_b)
-
-
 def dedupe_regions(regions: list[dict], *, overlap_thresh: float = 0.5) -> list[dict]:
     """
     Suppress overlapping duplicate segments, keeping the richest read.

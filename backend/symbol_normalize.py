@@ -8,20 +8,32 @@ from angle_utils import normalize_primes
 from page_value_filters import canonical_hole_glyphs
 
 
-def count_engineering_symbols(text: str) -> int:
-    # ↧ ⌴ ⌵ are the depth, counterbore and countersink glyphs: a read that
-    # keeps one is a better read of a hole callout, for the same reason Ø
-    # counts here.
-    return len(re.findall(r"[±°Ø∅⌀↧⌴⌵'\"]", text))
+# Katakana the recogniser reads as something else, fixed only where the
+# surrounding Japanese decides it; no rule fires in a value. Measured on
+# 81810200044, no scale, contrast, denoise or model read "キー" right (0 of
+# 20 crops): the long-vowel bar "ー" is the same stroke as the kanji "一"
+# and a dash, and after "#4422" the recogniser's prior turns "キ" into "≠"
+# or "+".
+_KATAKANA = "\u30a1-\u30fa"
+_KANJI = "\u3400-\u4dff\u4e00-\u9fff"
+_BAR = "一ー\\-−‐"
+# "≠" or "+" before a bar and a kanji: no notation puts a math sign there,
+# and "キー" (key, as in "キー溝" keyway) is the word it was.
+_KI_BEFORE_BAR = re.compile(rf"[≠+](?=[{_BAR}][{_KANJI}])")
+# A bar after katakana and before more Japanese is the long-vowel mark: the
+# kanji "一" does not follow katakana inside a word.
+_LONG_VOWEL = re.compile(rf"(?<=[{_KATAKANA}])[一\-−‐](?=[\u3041-\u30ff{_KANJI}])")
+# "キー満" is no word, and "满" is simplified Chinese, not Japanese: the
+# keyway "キー溝" with its water radical misread.
+_KEYWAY = re.compile(r"キー[满清満]")
 
 
-def engineering_quality_score(text: str, confidence: float) -> float:
-    if not text.strip():
-        return 0.0
-    score = confidence * 10.0
-    score += count_engineering_symbols(text) * 3.0
-    score += len(re.findall(r"\d", text)) * 0.5
-    return score
+def fix_katakana_confusions(text: str) -> str:
+    """"#4422≠一溝" as "#4422キー溝", where only Japanese can stand."""
+
+    t = _KI_BEFORE_BAR.sub("キ", text)
+    t = _LONG_VOWEL.sub("ー", t)
+    return _KEYWAY.sub("キー溝", t)
 
 
 def fix_engineering_symbols_light(text: str) -> str:
@@ -36,24 +48,5 @@ def fix_engineering_symbols_light(text: str) -> str:
     t = re.sub(r"^[\s]*([Rr])(?=\d)", r"R", t)
     t = re.sub(r"\s*([±°Ø'\"])\s*", r"\1", t)
     t = re.sub(r"\s+", " ", t).strip()
-    return t
-
-
-def fix_engineering_symbols(text: str) -> str:
-    return fix_engineering_symbols_light(text)
-
-
-def merge_ocr_candidates(candidates: list[tuple[str, float]]) -> tuple[str, float]:
-    if not candidates:
-        return "", 0.0
-
-    fixed = [(fix_engineering_symbols_light(t), c) for t, c in candidates if t.strip()]
-    if not fixed:
-        return "", 0.0
-
-    best_text, best_conf = max(
-        fixed,
-        key=lambda x: engineering_quality_score(x[0], x[1]),
-    )
-    return best_text, best_conf
+    return fix_katakana_confusions(t)
 

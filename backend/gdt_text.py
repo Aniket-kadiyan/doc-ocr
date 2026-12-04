@@ -61,7 +61,6 @@ E_DATUM_LIST = "datum_list"
 
 #: Why a candidate was refused.
 R_NOTE_BLOCK = "reads as prose, not a callout"
-R_TOO_LONG = "too long to be a feature control frame"
 R_MEASUREMENT_SPEC = "the term is part of a measurement specification"
 R_NO_VALUE = "the control name carries no tolerance value"
 R_AMBIGUOUS_GLYPH = "the glyph has a non-GD&T meaning on a drawing"

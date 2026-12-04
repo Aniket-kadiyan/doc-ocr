@@ -697,22 +697,3 @@ def map_deskewed_box_to_original(
             float(height),
         )
     return clipped
-
-
-def map_detection_box_to_original(
-    box: dict[str, Any],
-    *,
-    rotation_cw: int,
-    source_size: tuple[int, int],
-    correction_angle: float,
-) -> dict[str, Any] | None:
-    """Undo quarter-turn and deskew transforms in the correct order."""
-
-    unrotated = map_quarter_turn_box_to_source(box, rotation_cw, source_size)
-    if unrotated is None:
-        return None
-    return map_deskewed_box_to_original(
-        unrotated,
-        source_size,
-        correction_angle,
-    )

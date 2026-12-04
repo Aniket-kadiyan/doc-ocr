@@ -85,6 +85,40 @@ describe("limitValues", () => {
     expect(deriveRange("Ø.501/.498")).toBe("");
   });
 
+  it("turns deviations on one side of the nominal into Min and Max", () => {
+    expect(limitValues("Ø85-0.01/-0.03")).toEqual({ max: "84.99", min: "84.97" });
+    expect(limitValues("Ø100-0.012-0.034")).toEqual({ max: "99.988", min: "99.966" });
+    expect(limitValues("Ø8+0.2/+0.1")).toEqual({ max: "8.2", min: "8.1" });
+    // The feature, not a leading count, and the dual unit is ignored.
+    expect(limitValues("2X Ø18 -0.11/-0.12 [Ø.709]")).toEqual({ max: "17.89", min: "17.88" });
+    expect(deriveRange("Ø85-0.01/-0.03")).toBe("");
+    // Deviations either side of the nominal stay a Tolerance.
+    expect(limitValues("Ø16.58+0/-0.01")).toBeNull();
+    expect(limitValues("9.87+0.9/-0.20")).toBeNull();
+    expect(limitValues("Ø4.94+0.02")).toBeNull();
+  });
+
+  it("gives a scanned one-sided pair Min and Max, and checksheet bounds", () => {
+    setEuropeanDecimalsEnabled(true);
+    const [annotation] = annotationsFromRegions(
+      [
+        {
+          text: "Ø85 -0,01/-0,03",
+          confidence: 0.9,
+          rotation: 90,
+          recognized: true,
+          valueBox: { x: 0, y: 0, width: 10, height: 10 },
+        } as SegmentRegion,
+      ],
+      1
+    );
+    setEuropeanDecimalsEnabled(false);
+    expect([annotation.min, annotation.max, annotation.range]).toEqual(["84.97", "84.99", undefined]);
+    expect(findMalformedToleranceAnnotations([annotation])).toEqual([]);
+    const range = checksheetNumericRange(annotation.value, "84.97~84.99");
+    expect([range?.min, range?.max]).toEqual([84.97, 84.99]);
+  });
+
   it("leaves fractions and stacked deviations alone", () => {
     expect(limitValues("3/8")).toBeNull();
     expect(limitValues("1 3/8")).toBeNull();
@@ -142,7 +176,9 @@ describe("European decimals", () => {
     expect(deriveRange("45,25 +0,1 -0,05")).toBe("+0.1, -0.05");
     expect(deriveRange("12,5 +0,2/-0,1")).toBe("+0.2, -0.1");
     expect(deriveRange("Ø3,86 +0,01/0")).toBe("+0.01, -0");
-    expect(deriveRange("Ø100 -0,012/-0,034")).toBe("-0.012, -0.034");
+    // Both deviations below nominal: Min and Max, not a Tolerance.
+    expect(deriveRange("Ø100 -0,012/-0,034")).toBe("");
+    expect(limitValues("Ø100 -0,012/-0,034")).toEqual({ max: "99.988", min: "99.966" });
     expect(toleranceForExport("+0,1", "78,9")).toBe("+0.1, -0");
     expect(
       findMalformedToleranceAnnotations([

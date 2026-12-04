@@ -183,13 +183,16 @@ export interface LimitValues {
  * published as "Ø.501/.498" or "66.16/65.41". Both are unsigned decimals and
  * the first is the larger, so "3/8" (a fraction) and "+0.2/0.1" (stacked
  * deviations) are not limits. A note may follow: "Ø.501/.498 (AS HEADED,".
+ *
+ * Deviations both on one side of the nominal are limits too: "Ø85 -0.01/-0.03"
+ * has Max 84.99 and Min 84.97.
  */
 function writtenLimitPair(rawValue: string): LimitValues | null {
   const text = pointDecimals(rawValue.trim());
   const match = /^(?:\d+\s*[x×-]\s*)?[Ø⌀φ∅R]?\s*(\d*\.\d+)\s*\/\s*(\d*\.\d+)\s*(?:\(.*)?$/i.exec(
     text
   );
-  if (!match) return null;
+  if (!match) return sameSideLimits(text);
   const [max, min] = [match[1], match[2]].map((n) =>
     n.startsWith(".") ? `0${n}` : n
   );
@@ -207,6 +210,32 @@ export function limitValues(rawValue: string): LimitValues | null {
   return Number.isFinite(Number(max)) && Number(max) > Number(min)
     ? limits
     : null;
+}
+
+function decimalPlaces(number: string): number {
+  return number.split(".")[1]?.length ?? 0;
+}
+
+/** The limits of a nominal whose two deviations share a sign, or null. */
+function sameSideLimits(text: string): LimitValues | null {
+  // Without counts and dual units: "2X Ø85 -0.01/-0.03 [Ø3.346]" is Ø85.
+  const specification = toleranceSpecification(text);
+  const deviations = /^([+-])(\S+), ([+-])(\S+)$/.exec(
+    stackedDeviationRange(specification)
+  );
+  if (!deviations || deviations[1] !== deviations[3]) return null;
+  const nominal =
+    new RegExp(`(?:Ø|⌀|\\bR)\\s*(${TOLERANCE_NUMBER})`, "i").exec(specification)?.[1] ??
+    new RegExp(TOLERANCE_NUMBER).exec(specification)?.[0];
+  if (nominal == null) return null;
+  const upper = Number(deviations[1] + deviations[2]);
+  const lower = Number(deviations[3] + deviations[4]);
+  // As precise as the drawing: 85 - 0.01 is "84.99", not "84.99000000000001".
+  const places = Math.max(...[nominal, deviations[2], deviations[4]].map(decimalPlaces));
+  return {
+    max: (Number(nominal) + upper).toFixed(places),
+    min: (Number(nominal) + lower).toFixed(places),
+  };
 }
 
 function deriveDecimalRange(rawValue: string): string {

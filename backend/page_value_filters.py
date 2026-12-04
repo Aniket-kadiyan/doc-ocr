@@ -12,7 +12,8 @@ Policy order:
 4. For whole-page scans, reject an enabled never-balloon rule.
 5. Reject whole-page text with no numeric component.
 6. Review isolated confusable digits and incomplete/mixed numeric text.
-7. Accept complete engineering-value syntax.
+7. Accept complete engineering-value syntax, or one such value with
+   bracketed word annotations and JIS marks (``split_annotated_value``).
 
 Units and drawing geometry are not required.
 """
@@ -481,6 +482,149 @@ def is_complete_engineering_value(text: str) -> bool:
     if _is_dual_unit_value(value):
         return True
     return bool(COMPACT_IDENTIFIER_VALUE.fullmatch(value))
+
+
+# A tolerance is never coarser than the precision its nominal is written to:
+# on "197.89" a deviation is "+0.05", never "+56". A whole-number deviation on
+# a decimal nominal, or one with a leading zero and no point ("Ø250-01",
+# "+005"), is a stacked pair read flat, its points and lower row lost.
+_NOMINAL_VALUE = re.compile(r"^(?:\d+\s*[X×]\s*)?(?:SR|SØ|R|Ø)?\s*[+-]?(\d*\.?\d+)")
+_SIGNED_PART = re.compile(r"[+\-±]\s*(\d*\.?\d+)")
+
+
+def has_implausible_deviation(value: str) -> bool:
+    """A linear value whose deviation is finer-printed than no tolerance is:
+    "197.89 +56", "Ø250-01"."""
+
+    if not _LINEAR_VALUE.fullmatch(value):
+        return False
+    nominal = _NOMINAL_VALUE.match(value)
+    if nominal is None:
+        return False
+    for part in _SIGNED_PART.findall(value[nominal.end():]):
+        if "." in part or part.strip("0") == "":
+            continue
+        if part.startswith("0") or "." in nominal.group(1):
+            return True
+    return False
+
+
+# JIS drawings mark a dimension whose inspection data must be attached with
+# "※" ("※印部の検査データは必ず添付のこと"), and count a feature with "N-"
+# ("6-R8": six R8 radii, the "6X R8" of other standards). The count is only
+# read so before a size symbol: "6-10" stays a range or a fused pair.
+INSPECTION_MARK = "※"
+_JIS_COUNT = re.compile(r"^(\d+)\s*-\s*(?=(?:SR|SØ|R|Ø|M)\s*[\d.])")
+_ANNOTATION_EDGE_NOISE = re.compile(r"^[?¦|;,~\s]+|[?¦|;,~\s]+$")
+_UNPOINTED_LEADING_ZERO = re.compile(r"(?<![\d.])0\d+(?![\d.])")
+# One bracketed annotation, ASCII or full-width brackets.
+_ANNOTATION = re.compile(r"[(（]([^()（）]*)[)）]")
+# An annotation says something in words (a letter, kana or kanji) or names
+# a part ("#4420,#4421").
+_ANNOTATION_WORD = re.compile(r"[#A-Za-z\u3040-\u30ff\u3400-\u9fff]")
+
+
+@dataclass(frozen=True)
+class AnnotatedValue:
+    """A callout split into its value and the words printed with it."""
+
+    value: str  # as printed, "6-※R8 +0.05/0"
+    annotations: tuple[str, ...]  # ("#4422キー溝", "KEY WAY")
+    inspection: bool  # carries the "※" inspection mark
+    count: int | None = None  # the JIS count, 6 for "6-R8"
+    bare: str = ""  # the value without mark or count, "R8 +0.05/0"
+
+    def fields(self) -> dict[str, object]:
+        """What a published value carries of its split."""
+        return {
+            "value": self.value,
+            "annotations": list(self.annotations),
+            "inspection": self.inspection,
+            "count": self.count,
+        }
+
+
+def split_annotated_value(text: str, lines: Sequence[str] = ()) -> AnnotatedValue | None:
+    """``text`` as one engineering value with the words printed with it, or
+    ``None``.
+
+    "※10 +0.1/0 (#4422キー溝) (KEY WAY)" is the value "※10 +0.1/0" with two
+    annotations; "(ALL AROUND) R2(全周)" is "R2" with two. Exactly one
+    stretch of text may lie outside the brackets, and it must be a complete
+    value once its "※" and JIS count are read; every bracket must hold words
+    and not itself be a value. So "91 (KEYWAY) ※20.1 +0.05/0" (two values),
+    "(25)" (a reference value) and an unclosed "(0°30STARTING PO" all fail.
+
+    ``lines`` is the same callout read line by line. When ``text`` fails, the
+    value is the first line that is one on its own and every other line a
+    note: "※Ø8 +0.015/0 (H7)(#4421)" over "[Ø8 +0.024/+0.015 (p6)(KNOCK
+    PIN)]", the line under it on the pin that fits the hole. Every other line
+    must hold words, so two values stacked in one box ("25" over "30") are
+    never folded into one.
+    """
+
+    found = _split_value_line(text)
+    if found is not None or len(lines) < 2:
+        return found
+    for index, line in enumerate(lines):
+        others = [*lines[:index], *lines[index + 1:]]
+        if all(_ANNOTATION_WORD.search(other) for other in others):
+            found = _split_value_line(line, tuple(_note_line(other) for other in others))
+            if found is not None:
+                return found
+    return None
+
+
+# A note line's square brackets, around a reference ("[Ø8 p6 (KNOCK PIN)]").
+_REFERENCE_BRACKETS = re.compile(r"^[\[［]|[\]］|]+$")
+
+
+def _note_line(line: str) -> str:
+    """A note line without its own brackets: "[…]" or "(KEY WAY)"."""
+
+    note = _REFERENCE_BRACKETS.sub("", line.strip()).strip()
+    whole = _ANNOTATION.fullmatch(note)
+    return whole.group(1).strip() if whole else note
+
+
+def _split_value_line(text: str, notes: tuple[str, ...] = ()) -> AnnotatedValue | None:
+    """One line as a value with its bracketed annotations, ``notes`` (the
+    callout's other lines) after them."""
+
+    # A leader or extension line at the crop's edge reads as a bar ("(KEY
+    # WAY)|"), as the boundary noise above; a bracket there is the text's own.
+    normalized = _ANNOTATION_EDGE_NOISE.sub("", _normalize_symbols(text))
+    annotations = tuple(m.group(1).strip() for m in _ANNOTATION.finditer(normalized))
+    outside = [part.strip() for part in _ANNOTATION.split(normalized)[::2]]
+    outside = [part for part in outside if part]
+    if len(outside) != 1 or any(c in outside[0] for c in "()（）"):
+        return None
+    value = outside[0]
+    if not all(
+        _ANNOTATION_WORD.search(note) and not is_complete_engineering_value(note)
+        for note in annotations
+    ):
+        return None
+    inspection = INSPECTION_MARK in value
+    unmarked = " ".join(value.replace(INSPECTION_MARK, " ").split())
+    count = _JIS_COUNT.match(unmarked)
+    bare = unmarked[count.end():] if count else unmarked
+    if not (annotations or notes or inspection or count):
+        return None
+    # A number with a leading zero and no point is a stacked pair read flat
+    # ("3-R137.6+005" for +0.05 over 0), never a printed value.
+    if _UNPOINTED_LEADING_ZERO.search(bare) or has_implausible_deviation(bare):
+        return None
+    # Judged in the notation the grammar knows: "6-※R8" as "6XR8".
+    if not is_complete_engineering_value(f"{count.group(1)}X{bare}" if count else bare):
+        return None
+    return AnnotatedValue(
+        value=value,
+        annotations=annotations + notes,
+        inspection=inspection,
+        count=int(count.group(1)) if count else None,
+        bare=bare,
+    )
 
 
 # The depth glyph is a bar, a stem and an arrowhead, so a recogniser that
@@ -1109,12 +1253,25 @@ def evaluate_scan_value(
         )
 
     if not is_complete_engineering_value(normalized.text):
+        if split_annotated_value(normalized.text) is not None:
+            return PageValueFilterDecision(
+                accepted=True,
+                rule_name="annotated_engineering_value",
+                reason="One complete engineering value with bracketed annotations",
+            )
         return PageValueFilterDecision(
             accepted=False,
             rule_name="invalid_engineering_value",
             reason=(
                 "Numeric text does not form one complete engineering value"
             ),
+        )
+
+    if has_implausible_deviation(normalized.text):
+        return PageValueFilterDecision(
+            accepted=False,
+            rule_name="implausible_deviation",
+            reason="A deviation coarser than its nominal's precision: a stacked pair read flat",
         )
 
     return PageValueFilterDecision(

@@ -38,17 +38,15 @@ one piece of context that settles it:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
 import gdt_registry as reg
 from gdt_detect import (
     STATUS_AMBIGUOUS,
     STATUS_CONFIRMED,
-    STATUS_UNKNOWN,
     Candidate,
     Detection,
-    iou,
 )
 
 
