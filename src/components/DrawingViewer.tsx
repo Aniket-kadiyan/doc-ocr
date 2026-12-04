@@ -30,6 +30,7 @@ import {
   stopAutoBalloonScan,
 } from "@/lib/clientOcr";
 import { filterNewScanRegions } from "@/lib/scanCandidates";
+import { withoutBlankBoxes } from "@/lib/scanCandidateLifecycle";
 import type { ScanJobResult } from "@/lib/scanJobClient";
 import {
   ignoreScanCandidate,
@@ -1297,6 +1298,8 @@ export function DrawingViewer() {
         // filter as the final result; commits run one after another so a
         // later batch sees the balloons of the one before.
         let partialAdded = 0;
+        // Balloons this scan placed early, which its GD&T frames may replace.
+        const partialIds = new Set<string>();
         let partialCommits: Promise<void> = Promise.resolve();
         const commitPartial = (partial: ScanJobResult) => {
           partialCommits = partialCommits
@@ -1310,9 +1313,13 @@ export function DrawingViewer() {
                 scopeKind
               ).accepted;
               if (accepted.length === 0) return;
-              addAnnotations(
-                annotationsFromRegions(accepted, scanPage, Date.now())
+              const placed = annotationsFromRegions(
+                accepted,
+                scanPage,
+                Date.now()
               );
+              addAnnotations(placed);
+              for (const annotation of placed) partialIds.add(annotation.id);
               partialAdded += accepted.length;
               await saveAnnotations(
                 projectAtStart,
@@ -1382,7 +1389,8 @@ export function DrawingViewer() {
           liveAnnotations,
           scanPage,
           undefined,
-          scopeKind
+          scopeKind,
+          partialIds
         );
         const now = Date.now();
         const newAnnotations: Annotation[] = annotationsFromRegions(
@@ -1455,10 +1463,12 @@ export function DrawingViewer() {
           ...scanResult.reviewCandidates.map((candidate) =>
             toScanCandidate(candidate, "review")
           ),
-          // "Other" detections are reviewed too, never left as grey boxes.
-          ...scanResult.otherCandidates.map((candidate) =>
-            toScanCandidate(candidate, "review")
-          ),
+          // "Other" detections are reviewed too, never left as grey boxes,
+          // except a box with nothing printed in it: nothing to review.
+          ...withoutBlankBoxes(
+            scanResult.otherCandidates,
+            (candidate) => candidate.outcomeRule || candidate.pageFilterRule
+          ).map((candidate) => toScanCandidate(candidate, "review")),
         ].sort(
           (left, right) =>
             left.valueBox.y - right.valueBox.y ||

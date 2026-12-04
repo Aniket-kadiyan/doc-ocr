@@ -59,7 +59,7 @@ from ocr_pipeline import get_pipeline
 from page_layout import analyze_page_layout
 from page_layout_cache import PageLayoutCache
 import run_report
-from scan_jobs import ProgressReporter, ScanJobManager
+from scan_jobs import ProgressReporter, ScanJobManager, _ScanJobCancelled
 from source_images import SourceImageError, render_source_page
 from text_layer_scan import scan_result_from_text_layer
 from transport_security import resolve_transport_security
@@ -932,12 +932,25 @@ async def create_scan_job(
                             )
                         ),
                     )
-                    text_result = text_layer_regions(
-                        source_pdf_data,
-                        page - 1,
-                        dpi=72.0 * pdf_render_scale,
-                        read_frames=gdt,
-                    )
+                    # The fast read is already published: a failed
+                    # refinement keeps it rather than falling back to OCR.
+                    try:
+                        text_result = text_layer_regions(
+                            source_pdf_data,
+                            page - 1,
+                            dpi=72.0 * pdf_render_scale,
+                            read_frames=gdt,
+                        )
+                    except _ScanJobCancelled:
+                        raise
+                    except Exception as error:
+                        logger.warning(
+                            "PDF text-layer refinement failed; keeping the fast read",
+                            extra={
+                                "event": "pdf_text_layer_refinement_failed",
+                                **safe_exception_details(error),
+                            },
+                        )
             except Exception as error:  # damaged PDF falls back to page OCR
                 logger.warning(
                     "PDF text-layer primary pass failed; falling back to OCR",
@@ -1039,20 +1052,29 @@ async def create_scan_job(
                     lambda: analyze_page_layout(image),
                 )[0]
 
-            seg = scan_with_detector(
-                get_pipeline(),
-                image,
-                layout=build_layout,
-                scope_bbox=scope_bbox if scope_kind == "section" else None,
-                existing_value_boxes=saved_value_boxes,
-                hidden_value_boxes=hidden_boxes,
-                read_frames=gdt,
-                european_decimals=european_decimals,
-                progress_callback=report_with_partials,
-                detail_image=detail_image,
-                render_region=render_region,
-            )
-            return _serialize_segment_result(seg)
+            try:
+                seg = scan_with_detector(
+                    get_pipeline(),
+                    image,
+                    layout=build_layout,
+                    scope_bbox=scope_bbox if scope_kind == "section" else None,
+                    existing_value_boxes=saved_value_boxes,
+                    hidden_value_boxes=hidden_boxes,
+                    read_frames=gdt,
+                    european_decimals=european_decimals,
+                    progress_callback=report_with_partials,
+                    detail_image=detail_image,
+                    render_region=render_region,
+                )
+            except _ScanJobCancelled:
+                raise
+            except Exception as error:
+                logger.warning(
+                    "Model scan failed; falling back to classic OCR",
+                    extra={"event": "callout_detector_scan_failed", **safe_exception_details(error)},
+                )
+            else:
+                return _serialize_segment_result(seg)
         report_progress(
             stage="layout",
             message="Analysing page tables and processing panels",

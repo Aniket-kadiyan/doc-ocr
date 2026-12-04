@@ -17,10 +17,13 @@ from __future__ import annotations
 import math
 import re
 import statistics
+import threading
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Mapping, Sequence
 
+import cv2
+import numpy as np
 from PIL import Image
 
 import callout_detector
@@ -63,6 +66,22 @@ ANNOTATED_MIN_CONFIDENCE = 0.6
 # 81810200044 and GEP5A34, 7 of 161 accepted reads fall below it.
 UNSURE_READ = 0.5
 
+# A lone 0, 1 or 8 read less surely than this, in a box the text detector
+# finds no text in, or where only lines cross it, is a drawn line, not a value.
+LINE_AS_GLYPH = 0.7
+# Ink this many box heights tall runs past the box: a drawn line, not a glyph.
+LINE_REACH = 1.5
+# A line's ink spreads off its axis by its stroke width only; a glyph on it
+# spreads further.
+LINE_SPREAD = 0.1
+
+# A box found only once every other box is whited out is published only when
+# read as a value this surely. That page is bare extension and dimension
+# lines, so the detector boxes the gaps between them: on turned 81810200044
+# its 24 boxes read nothing, junk or a lone digit, all at 0.63 or less, while
+# the values it exists for (crankcase 0.29, 0.25) read at 0.92 or more.
+REVEALED_MIN_READ = 0.8
+
 # The classic route's hard exclusions: a value here is never worth a review.
 HARD_EXCLUSION_RULES = frozenset(
     {
@@ -76,6 +95,7 @@ HARD_EXCLUSION_RULES = frozenset(
         "document_metadata",
         "text_line_fragment",
         "nothing_printed",
+        "unsure_revealed",
     }
 )
 
@@ -158,6 +178,38 @@ def _two_rows(text: str, crop: Image.Image) -> bool:
         and sum(c.isdigit() for c in text) >= 2
         and _ink_rows(crop) >= 2
     )
+
+
+def _only_drawn_lines(context: Image.Image) -> bool:
+    """Whether the ink crossing the middle of ``context`` (a box's crop with
+    as much page again past each long side) is drawn line, and only that.
+
+    A line runs on past the box into the page beyond it; a printed glyph
+    stays inside, and one touching a leader line bulges off it in the box. Specks
+    under a quarter of the box's height are ignored.
+    """
+
+    box_height = context.height / (1.0 + 2.0 * CONTEXT_FRAC)
+    gray = np.asarray(context.convert("L"))
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    count, labels, stats, _centroids = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    top, bottom = (context.height - box_height) / 2.0, (context.height + box_height) / 2.0
+    lines = 0
+    for index in range(1, count):
+        _x, y, w, h, _area = stats[index]
+        if max(w, h) < 0.25 * box_height or y + h <= top or y >= bottom:
+            continue
+        if h < LINE_REACH * box_height:
+            return False
+        # Judged inside the box only: past it, a line may run into other ink.
+        ys, xs = np.nonzero(labels[int(top) : int(bottom)] == index)
+        if len(xs) < 2:
+            continue
+        spread = np.sqrt(np.linalg.eigvalsh(np.cov(np.stack([xs, ys]).astype(float))))
+        if spread[0] > LINE_SPREAD * spread[1]:
+            return False
+        lines += 1
+    return lines > 0
 
 
 # A stacked pair read as one line glues its deviations into one number:
@@ -311,12 +363,18 @@ def _zoomed_detections(
     image: Image.Image,
     page_layout: Any,
     scope_bbox: Mapping[str, float] | None,
+    stop: threading.Event,
 ) -> list[callout_detector.Detection]:
     """Every box the section, or each of the page's views, shows zoomed, in
-    page pixels."""
+    page pixels. Views left when ``stop`` is set (the scan ended) are skipped."""
 
     scopes = [scope_bbox] if scope_bbox is not None else _view_scopes(image, page_layout)
-    return [p for scope in scopes for p in _detect_section(render_region, scope, image.size)]
+    found: list[callout_detector.Detection] = []
+    for scope in scopes:
+        if stop.is_set():
+            break
+        found += _detect_section(render_region, scope, image.size)
+    return found
 
 
 def _hidden_detections(
@@ -587,8 +645,9 @@ def scan_with_detector(
     # A section is looked at zoomed; a page, view by view. That runs while
     # the page's own boxes are read, so the first balloons do not wait on it.
     zoom_pool = ThreadPoolExecutor(max_workers=1) if render_region is not None else None
+    zoom_stop = threading.Event()
     pending_zoom = (
-        zoom_pool.submit(_zoomed_detections, render_region, image, page_layout, scope_bbox)
+        zoom_pool.submit(_zoomed_detections, render_region, image, page_layout, scope_bbox, zoom_stop)
         if zoom_pool is not None
         else None
     )
@@ -641,8 +700,18 @@ def scan_with_detector(
     candidate_outcomes: list[dict[str, Any]] = []
     rule_counts: dict[str, int] = {}
 
+    # Published values become balloons at once, and a notes block read later
+    # withdraws the values inside it; a balloon left there would also block
+    # the note. Values in a detected note wait for the final result.
+    notes_pending = True
+
+    def unsettled(region: Mapping[str, Any]) -> bool:
+        return notes_pending and any(_centre_inside(region["bbox"], p.bbox()) for _, p in note_boxes)
+
     def snapshot() -> dict[str, Any]:
-        counts = _final_scan_counts(regions, review_candidates, candidate_outcomes)
+        published = [r for r in regions if not unsettled(r)]
+        reviews = [r for r in review_candidates if not unsettled(r)]
+        counts = _final_scan_counts(published, reviews, candidate_outcomes)
         return {
             "count": counts["eligible_count"],
             "coordinate_space": "page",
@@ -650,14 +719,21 @@ def scan_with_detector(
             "duplicates_removed": 0,
             "skipped_existing_count": len(skipped_existing),
             "filter_rule_counts": dict(sorted(rule_counts.items())),
-            "regions": list(regions),
-            "review_candidates": list(review_candidates),
+            "regions": published,
+            "review_candidates": reviews,
             "candidate_outcomes": list(candidate_outcomes),
         }
 
     total = 0
 
-    def read_values(values: list[tuple[callout_detector.Detection, callout_detector.Detection]]) -> None:
+    def read_values(
+        values: list[tuple[callout_detector.Detection, callout_detector.Detection]],
+        *,
+        revealed: bool = False,
+    ) -> None:
+        """Read and judge ``values``; ``revealed`` ones (from the page with
+        every found box whited out) are published only when read surely."""
+
         nonlocal total
         total += len(values)
         batches = [values[:FIRST_BATCH_SIZE]] + [
@@ -683,7 +759,7 @@ def scan_with_detector(
                 crops,
                 batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
             )
-            for (_, detection), read, (crop, settled), raw in zip(batch, reads, views, cut):
+            for (detail_box, detection), read, (crop, settled), raw in zip(batch, reads, views, cut):
                 read_text = str(read.get("text") or "")
                 if european_decimals:
                     read_text = _DECIMAL_COMMA.sub(".", read_text)
@@ -703,8 +779,19 @@ def scan_with_detector(
                 # (turned 81810200044: 20 of 46 reviews). A read of nothing
                 # where the text detector finds no text either has nothing
                 # for a person to check; one it finds text in (a note block
-                # read sideways) is still reviewed.
-                if not read_text and not text_boxes(pipeline, crop)[1]:
+                # read sideways) is still reviewed. An unsure lone 0, 1 or 8
+                # is an extension line read as a glyph (turned 81810200044:
+                # "1" at 0.19-0.61 in blank strips). The text detector boxes
+                # a line cut by the crop's edge as text, so the page past
+                # the box decides that one.
+                line_read = (
+                    decision.rule_name == "ambiguous_single_character"
+                    and float(read.get("confidence") or 0.0) < LINE_AS_GLYPH
+                )
+                if (not read_text or line_read) and (
+                    not text_boxes(pipeline, crop)[1]
+                    or (line_read and _only_drawn_lines(_context_crop(detail, detail_box, turned=False)))
+                ):
                     decision = PageValueFilterDecision(
                         accepted=False,
                         rule_name="nothing_printed",
@@ -775,7 +862,7 @@ def scan_with_detector(
                         pipeline,
                         crop,
                         upright=detection.upright and not rejected,
-                        context=_context_crop(detail, detection, turned=crop is not raw),
+                        context=_context_crop(detail, detail_box, turned=crop is not raw),
                         lines_only=partial,
                     )
                 if lines is not None:
@@ -849,6 +936,12 @@ def scan_with_detector(
                         accepted=False,
                         rule_name="unsure_annotated_value",
                         reason="An annotated value read too unsurely, or as a flattened pair, to publish unchecked",
+                    )
+                if revealed and not (decision.accepted and confidence >= REVEALED_MIN_READ):
+                    decision = PageValueFilterDecision(
+                        accepted=False,
+                        rule_name="unsure_revealed",
+                        reason="A box found only with every other box whited out, not read surely as a value",
                     )
                 text = candidate.text.strip()
                 state, reason = _state(text, decision)
@@ -927,7 +1020,14 @@ def scan_with_detector(
                 partial_result=snapshot(),
             )
 
-    read_values(found)
+    try:
+        read_values(found)
+    except BaseException:
+        # A cancelled or failed scan stops the zoomed views still to come.
+        zoom_stop.set()
+        if zoom_pool is not None:
+            zoom_pool.shutdown(wait=False, cancel_futures=True)
+        raise
     if pending_zoom is not None:
         report(
             stage="detecting",
@@ -976,7 +1076,7 @@ def scan_with_detector(
             revealed.append((d, p))
     revealed = prepared(revealed)
     found += revealed
-    read_values(revealed)
+    read_values(revealed, revealed=True)
 
     report(
         stage="notes",
@@ -998,6 +1098,7 @@ def scan_with_detector(
             regions = [r for r in regions if not _centre_inside(r["bbox"], box)]
             review_candidates = [r for r in review_candidates if not _centre_inside(r["bbox"], box)]
         regions.append(notes_region)
+    notes_pending = False
 
     if read_frames:
         from gdt_pipeline import absorb_frames, attach_adjacent_text, drop_frames_inside_text

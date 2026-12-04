@@ -263,6 +263,18 @@ def _concentricity(c: _Canvas) -> None:
     c.circle(0.5, 0.5, 0.32, width=max(1, int(round(c.stroke * 0.7))))
 
 
+def _concentricity_thin(c: _Canvas) -> None:
+    # The ◎ of a font that draws two thin rings with a small inner one
+    # (81810200044) scored 0.25 against ``_concentricity``'s merged band and
+    # lost to circularity, so a frame whose ◎ OCR read as "O" was dropped.
+    # Scored against both, a ◎ takes the better. Measured against the real
+    # glyphs: these proportions score 0.84 on that drawing's ◎, and every
+    # other real glyph still beats it by 0.33 or more (circularity ○ 0.44).
+    thin = max(1, int(round(c.stroke * 0.5)))
+    c.circle(0.5, 0.5, 0.46, width=thin)
+    c.circle(0.5, 0.5, 0.24, width=thin)
+
+
 def _symmetry(c: _Canvas) -> None:
     """Three horizontal strokes between two short uprights."""
     c.line(0.1, 0.5, 0.9, 0.5)
@@ -423,6 +435,7 @@ _BUILDERS: dict[str, Callable[[_Canvas], None]] = {
     "parallelism": _parallelism,
     "position": _position,
     "concentricity": _concentricity,
+    "concentricity_thin": _concentricity_thin,
     "symmetry": _symmetry,
     "circular_runout": _circular_runout,
     "total_runout": _total_runout,

@@ -11,7 +11,10 @@ import {
   normalizeBalloonStyleSelection,
 } from "@/lib/balloonStyle";
 import type { BalloonStyleSelection } from "@/types/balloonStyle";
-import { normalizeReviewCandidateNumbers } from "@/lib/scanCandidateLifecycle";
+import {
+  normalizeReviewCandidateNumbers,
+  withoutBlankBoxes,
+} from "@/lib/scanCandidateLifecycle";
 import { normalizePageRotations } from "@/lib/pageRotation";
 import type { PageRotations } from "@/types/pageRotation";
 
@@ -119,7 +122,8 @@ export async function loadScanCandidates(
     .equals(projectId)
     .toArray();
   return normalizeReviewCandidateNumbers(
-    stored
+    // Projects scanned before blank boxes were dropped still hold them.
+    withoutBlankBoxes(stored, (candidate) => candidate.rule)
     .map(({ projectId: _projectId, ...candidate }): ScanCandidate => {
       void _projectId;
       // Projects saved with grey "Other" candidates open with them in review.

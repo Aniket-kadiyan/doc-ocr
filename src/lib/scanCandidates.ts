@@ -71,23 +71,30 @@ const compact = (text: string) => text.replace(/\s+/g, "");
  * when every balloon it covers is a plain value lying inside it whose text
  * the frame still contains: anything retyped by the user, or already GD&T,
  * keeps winning.
+ *
+ * A balloon this same scan placed early (``ownBalloonIds``) is always taken
+ * over: values are published before the frame pass runs, and the detector
+ * boxes the whole frame, larger than the frame itself and often read with ◎
+ * as "0" ("Ø00.05B"), so neither of those checks holds for it.
  */
 function frameUpgradeTarget(
   candidate: SegmentRegion,
-  overlapping: Annotation[]
+  overlapping: Annotation[],
+  ownBalloonIds: ReadonlySet<string>
 ): Annotation | null {
   if (!isGdtRegion(candidate) || overlapping.length === 0) return null;
   const frameText = compact(candidate.text);
+  const frameArea = Math.max(
+    candidate.valueBox.width * candidate.valueBox.height,
+    1
+  );
   const upgradable = overlapping.every((annotation) => {
+    if (annotation.type === "GD&T") return false;
+    if (ownBalloonIds.has(annotation.id)) return true;
     const value = compact(annotation.value);
     const box = annotation.bbox;
     const area = Math.max(box.width * box.height, 1);
-    const frameArea = Math.max(
-      candidate.valueBox.width * candidate.valueBox.height,
-      1
-    );
     return (
-      annotation.type !== "GD&T" &&
       value.length > 0 &&
       frameText.includes(value) &&
       area < frameArea
@@ -107,7 +114,8 @@ export function filterNewScanRegions(
   existing: Annotation[],
   page: number,
   overlapThreshold = DEFAULT_OVERLAP_THRESHOLD,
-  scopeKind: ScanScopeKind = "section"
+  scopeKind: ScanScopeKind = "section",
+  ownBalloonIds: ReadonlySet<string> = new Set()
 ): FilteredScanRegions {
   const existingValues = existing.filter(
     (annotation) => annotation.kind !== "label" && annotation.page === page
@@ -131,7 +139,7 @@ export function filterNewScanRegions(
         overlapThreshold
     );
     if (overlapping.length > 0) {
-      const target = frameUpgradeTarget(candidate, overlapping);
+      const target = frameUpgradeTarget(candidate, overlapping, ownBalloonIds);
       if (target && !upgraded.has(target.id)) {
         upgraded.add(target.id);
         upgrades.push({ annotationId: target.id, region: candidate });

@@ -188,9 +188,12 @@ export interface LimitValues {
  */
 export function limitValues(rawValue: string): LimitValues | null {
   const text = pointDecimals(rawValue.trim());
-  const match = /(?:^|[^\d.+\-±])(\d*\.\d+)\s*\/\s*(\d*\.\d+)\s*(?:\(.*)?$/.exec(
-    text
-  );
+  // Only a count and a symbol may come before the pair: after a nominal
+  // ("Ø25 0.2/0.1") it is a pair of deviations, not the limits.
+  const match =
+    /^(?:\d+\s*[xX×]\s*)?[^\d.+\-±]*(\d*\.\d+)\s*\/\s*(\d*\.\d+)\s*(?:\(.*)?$/.exec(
+      text
+    );
   if (!match) return sameSideLimits(text);
   const [max, min] = [match[1], match[2]].map((n) =>
     n.startsWith(".") ? `0${n}` : n

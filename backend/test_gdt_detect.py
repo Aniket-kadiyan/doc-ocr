@@ -21,6 +21,7 @@ import pytest
 from PIL import Image
 
 import gdt_detect as detect
+from gdt_config import get_config
 import gdt_registry as reg
 import gdt_templates as tpl
 
@@ -236,6 +237,18 @@ def test_a_shared_ocr_string_spreads_across_its_claimants():
     assert all(c.score < 0.5 for c in candidates)
 
 
+def test_only_the_symbols_a_position_allows_share_an_ocr_read():
+    """"◎" is also the all-over mark, which no frame holds: in a frame's
+    first compartment it is concentricity at full strength."""
+    frame = [s.id for s in reg.FRAME_CHARACTERISTICS]
+    _, anywhere = detect.normalize_ocr("◎")
+    _, in_frame = detect.normalize_ocr("◎", frame)
+
+    assert {c.symbol_id for c in anywhere} == {"concentricity", "all_over"}
+    assert [c.symbol_id for c in in_frame] == ["concentricity"]
+    assert in_frame[0].score > get_config().accept_confidence > anywhere[0].score
+
+
 def test_empty_ocr_yields_nothing():
     canonical, candidates = detect.normalize_ocr("")
     assert canonical is None and candidates == []
@@ -404,8 +417,8 @@ def test_a_real_glyph_clears_the_candidate_bar_against_its_template(spec):
     image = Image.open(GLYPHS / spec["file"]).convert("RGB")
     norm, _ = detect.normalize_glyph(detect.to_gray(image))
     assert norm is not None
-    template = reg.get(spec["symbol_id"]).template
-    score = detect.compare_normalized(norm, template)
+    templates = [t for t, ids in detect.TEMPLATE_SHARERS.items() if spec["symbol_id"] in ids]
+    score = max(detect.compare_normalized(norm, t) for t in templates)
     assert score >= get_config().template_min_score, (
-        f"{spec['file']} scores {score:.3f} against its own template"
+        f"{spec['file']} scores {score:.3f} against its own templates"
     )

@@ -855,7 +855,8 @@ def test_page_batch_recognition_calls_each_standalone_module_once() -> None:
         batch_size=16,
     )
 
-    assert calls == [("orientation", 2, 16), ("recognition", 2, 16)]
+    # Recognition reads one crop at a time: batched it is slower on CPU.
+    assert calls == [("orientation", 2, 16), ("recognition", 2, 1)]
     assert [result["text"] for result in results] == ["M8", "25"]
     assert all(result["ocr_profile"] == "batch_recognition" for result in results)
 

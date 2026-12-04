@@ -215,6 +215,44 @@ describe("scan candidate duplicate protection", () => {
       expect(result.skippedExisting).toBe(1);
     });
 
+    it("takes over this scan's own early balloon of the whole frame", () => {
+      // The detector boxes the frame a little larger than it is and reads
+      // the ◎ as a 0; neither blocks a balloon this scan placed itself.
+      const misread = makeAnnotation({
+        id: "early",
+        number: 83,
+        value: "Ø00.05B",
+        type: "Diameter",
+        bbox: { x: 99, y: 48, width: 117, height: 27 },
+      });
+      const result = filterNewScanRegions(
+        [frame],
+        [misread],
+        1,
+        undefined,
+        "page",
+        new Set(["early"])
+      );
+
+      expect(result.upgrades).toEqual([
+        { annotationId: "early", region: frame },
+      ]);
+      expect(result.skippedExisting).toBe(0);
+    });
+
+    it("leaves the same balloon alone when an earlier scan placed it", () => {
+      const misread = makeAnnotation({
+        id: "old",
+        value: "Ø00.05B",
+        type: "Diameter",
+        bbox: { x: 99, y: 48, width: 117, height: 27 },
+      });
+      const result = filterNewScanRegions([frame], [misread], 1);
+
+      expect(result.upgrades).toEqual([]);
+      expect(result.skippedExisting).toBe(1);
+    });
+
     it("never upgrades from a plain value", () => {
       const plain = makeRegion("Ø0.02 A", frame.valueBox);
       const result = filterNewScanRegions([plain], [tolerance], 1);

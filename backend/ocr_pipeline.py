@@ -554,6 +554,11 @@ class OcrPipeline:
                     use_textline_orientation=True,
                     text_det_thresh=0.2,
                     text_det_box_thresh=0.4,
+                    # One line at a time, as the page batch reads: batched, the
+                    # recogniser is slower per line on CPU. The stacked-pair
+                    # re-reads of 81810200044 took 50.6 s instead of 63.7 s,
+                    # with the same 52 results.
+                    text_recognition_batch_size=1,
                 )
                 self._paddle_api = 3
                 self._paddle_available = True
@@ -939,9 +944,14 @@ class OcrPipeline:
             else image
             for image, (degrees, _score) in zip(prepared, orientations)
         ]
+        # One crop at a time: on CPU the recogniser costs more per crop in a
+        # batch than alone (16 crops 1.9 s, one 0.055 s), and a batch pads
+        # every crop to its widest. 81810200044's 226 page crops read in
+        # 20.4 s instead of 42.0 s, every value read the same. The orientation
+        # model takes a fixed-size input, so it keeps the batch.
         recognized = self._predict_text_recognition(
             oriented_images,
-            batch_size=batch_size,
+            batch_size=1,
         )
 
         by_crop: list[list[dict[str, Any]]] = [[] for _ in crops]
@@ -3156,33 +3166,6 @@ class OcrPipeline:
         if not blocks:
             return None, []
         return max(blocks, key=lambda block: len(block[1]))
-
-    @staticmethod
-    def _region_from_result(
-        res: dict[str, Any],
-        bbox: dict[str, float],
-        text: str,
-    ) -> dict[str, Any]:
-        """Assemble one segment region dict from a `recognize` result."""
-        return {
-            "bbox": bbox,
-            "text": text,
-            # What the recogniser actually returned, before any repair,
-            # symbol injection or normalisation. ``text`` is the normalised
-            # value; this is the audit trail for it.
-            "raw_text": str(res.get("raw_ocr") or ""),
-            "confidence": res.get("confidence", 0.0),
-            "type": res.get("type"),
-            "category": res.get("category"),
-            "subtype": res.get("subtype"),
-            "label": res.get("label"),
-            "orientation": res.get("orientation", "horizontal"),
-            "rotation": res.get("rotation", 0),
-            "needs_review": res.get("needs_review", False),
-            "agreement": res.get("agreement", 0.0),
-            "engine": res.get("engine", "paddleocr"),
-            "symbols_detected": res.get("symbols_detected"),
-        }
 
     @staticmethod
     def _cluster_row_count(cluster: list[dict[str, Any]]) -> int:

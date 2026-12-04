@@ -75,10 +75,7 @@ STATUS_UNKNOWN = "unknown"
 #: Detection methods, reported so a result can be traced to how it was found.
 M_TEMPLATE = "template_match"
 M_TOPOLOGY = "contour_topology"
-M_CIRCLED = "circled_letter"
 M_OCR = "ocr_normalized"
-M_FRAME = "frame_compartment"
-M_TEXT = "text_pattern"
 
 
 @dataclass
@@ -195,15 +192,6 @@ class Transform:
             self.offset_y + y / self.scale_y,
             w / self.scale_x,
             h / self.scale_y,
-        )
-
-    def then(self, other: "Transform") -> "Transform":
-        """Compose: ``self`` applied first, then ``other``."""
-        return Transform(
-            offset_x=other.offset_x + self.offset_x / other.scale_x,
-            offset_y=other.offset_y + self.offset_y / other.scale_y,
-            scale_x=self.scale_x * other.scale_x,
-            scale_y=self.scale_y * other.scale_y,
         )
 
 
@@ -825,6 +813,8 @@ for _sym in reg.ALL_SYMBOLS:
     if _sym.template:
         TEMPLATE_SHARERS.setdefault(_sym.template, ())
         TEMPLATE_SHARERS[_sym.template] += (_sym.id,)
+#: A symbol some fonts draw differently enough to need a second template.
+TEMPLATE_SHARERS["concentricity_thin"] = ("concentricity",)
 
 
 def score_candidates(
@@ -886,8 +876,13 @@ def score_candidates(
                     },
                 )
             )
-    out.sort(key=lambda c: -c.score)
-    return out
+    # A symbol with two templates is ranked by the better: two entries would
+    # read to ``combine`` as two methods agreeing.
+    best: dict[str, Candidate] = {}
+    for cand in out:
+        if cand.symbol_id not in best or cand.score > best[cand.symbol_id].score:
+            best[cand.symbol_id] = cand
+    return sorted(best.values(), key=lambda c: -c.score)
 
 
 # ── Circled-letter modifiers ─────────────────────────────────────────────────
@@ -940,19 +935,29 @@ def ring_interior_px(gray: np.ndarray) -> int | None:
 _BARE_LETTER = re.compile(r"^[A-Za-z0-9]$")
 
 
-def normalize_ocr(text: str) -> tuple[str | None, list[Candidate]]:
+def normalize_ocr(
+    text: str, allowed: Iterable[str] | None = None
+) -> tuple[str | None, list[Candidate]]:
     """Map an OCR string onto registry candidates.
 
     Returns the canonical glyph when exactly one symbol explains the text, and
     the ranked candidate list either way. Scores here are deliberately modest:
     OCR text is corroboration, and a bare letter is weaker still, because the
     variant table is full of single characters that are usually just letters.
+    ``allowed`` limits the candidates to the symbols the position permits.
     """
     raw = (text or "").strip()
     if not raw:
         return None, []
 
     hits = reg.candidates_for_ocr(raw)
+    # Only the symbols that may stand here share the score: "◎" is also the
+    # all-over mark, which no frame holds, and split two ways a clean ◎ in a
+    # frame's first compartment scored 0.61, under the accept bar, so every
+    # concentricity frame went to review.
+    if allowed is not None:
+        allow = set(allowed)
+        hits = tuple(sym for sym in hits if sym.id in allow)
     if not hits:
         return None, []
 
@@ -1113,10 +1118,7 @@ def classify_crop(
     shape_hits = score_candidates(gray, allowed, topology=topo, config=cfg)
     sets.append([c for c in shape_hits if c.score >= cfg.template_min_score])
 
-    canonical, ocr_hits = normalize_ocr(ocr_text or "")
-    if allowed is not None:
-        allow = set(allowed)
-        ocr_hits = [c for c in ocr_hits if c.symbol_id in allow]
+    canonical, ocr_hits = normalize_ocr(ocr_text or "", allowed)
     sets.append(ocr_hits)
 
     merged = combine(sets, config=cfg)

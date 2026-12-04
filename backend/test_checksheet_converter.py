@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from checksheet_converter import (
+    parse_limits,
     convert_ts2_json_to_checksheet,
     make_template_id_from_filename,
     parse_range,
@@ -223,3 +224,8 @@ if __name__ == "__main__":
     test_save_creates_then_replaces_complete_json()
     test_part_column_is_required()
     print("OK")
+
+
+def test_a_numeric_zero_bound_is_a_limit_not_a_missing_column() -> None:
+    assert parse_limits(0, 0.05) == {"min": 0, "max": 0.05}
+    assert parse_limits("", "0.05") is None

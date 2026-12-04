@@ -110,6 +110,26 @@
       ],
       "source": "scanned drawing (WhatsApp photo, 1291px wide) read at 2x; the symbol compartment after rule erasure",
       "note": "three-segment stack '⟂ 0.02 A / ⏤ 0.02 / ∥ 0.02 D'"
+    },
+    {
+      "file": "concentricity_4.png",
+      "symbol_id": "concentricity",
+      "size": [
+        45,
+        48
+      ],
+      "source": "symbol cell cut by fcf_parse from the 250 dpi page render",
+      "note": "feature control frame '◎ | Ø0.05 | B', 81810200044: two thin rings, a small inner one"
+    },
+    {
+      "file": "concentricity_5.png",
+      "symbol_id": "concentricity",
+      "size": [
+        45,
+        47
+      ],
+      "source": "symbol cell cut by fcf_parse from the 250 dpi page render",
+      "note": "the same drawing's middle stacked frame, whose ◎ OCR reads as 'O'"
     }
   ]
 }

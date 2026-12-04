@@ -4,6 +4,7 @@ import {
   mergeScanCandidates,
   normalizeReviewCandidateNumbers,
   restoreScanCandidate,
+  withoutBlankBoxes,
 } from "@/lib/scanCandidateLifecycle";
 import { makeAnnotation } from "@/test/annotationFixture";
 import type { ScanCandidate } from "@/types/scanCandidate";
@@ -111,5 +112,20 @@ describe("durable scan candidate lifecycle", () => {
       state: "review",
       reviewNumber: 1,
     });
+  });
+});
+
+describe("withoutBlankBoxes", () => {
+  it("drops only boxes with nothing in them to review", () => {
+    const blank = { ...candidate("blank", 1), rule: "nothing_printed" };
+    const letter = { ...candidate("C", 2), rule: "no_numeric_component" };
+    const table = { ...candidate("table", 3), rule: "table_region" };
+    const revealed = { ...candidate("revealed", 4), rule: "unsure_revealed" };
+
+    expect(
+      withoutBlankBoxes([blank, letter, table, revealed], (item) => item.rule).map(
+        (item) => item.id
+      )
+    ).toEqual(["C", "table"]);
   });
 });

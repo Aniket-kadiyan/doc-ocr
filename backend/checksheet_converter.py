@@ -367,9 +367,13 @@ def parse_range_from_value_text(value_text: str) -> dict[str, int | float] | Non
 
 def parse_limits(minimum: Any, maximum: Any) -> dict[str, int | float] | None:
     """A limit dimension's own Min and Max columns, when both are numbers."""
+
+    def number(bound: Any) -> float:
+        # A bound of 0 is a number, not a missing column.
+        return float(_COMMA_DECIMAL.sub(".", str("" if bound is None else bound).strip()))
+
     try:
-        low = float(_COMMA_DECIMAL.sub(".", str(minimum or "").strip()))
-        high = float(_COMMA_DECIMAL.sub(".", str(maximum or "").strip()))
+        low, high = number(minimum), number(maximum)
     except ValueError:
         return None
     if low > high:

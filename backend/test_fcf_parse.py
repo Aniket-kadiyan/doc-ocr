@@ -601,6 +601,36 @@ def test_an_unrivalled_reading_outside_the_trailing_zone_is_not_resolved() -> No
     assert found.symbol_id is None
 
 
+def test_an_empty_trailing_ring_is_a_zero_not_a_modifier() -> None:
+    """A round 0 ending "Ø0.05" is one ring with nothing in it; a circled
+    modifier holds a letter."""
+    from unittest.mock import patch
+
+    from gdt_detect import Detection, STATUS_UNKNOWN
+
+    cell = Image.new("RGB", (120, 40), "white")
+
+    def unread(topology):
+        return Detection(
+            symbol_id=None,
+            name="",
+            status=STATUS_UNKNOWN,
+            confidence=0.0,
+            bbox=(0.0, 0.0, 21.0, 23.0),
+            alternatives=[],
+            evidence={"topology": topology},
+        )
+
+    zero = unread({"family": "ring_nested", "components": 1, "holes": 1})
+    circled = unread({"family": "ring_nested", "components": 2, "holes": 1})
+    for detection, unresolved in ((zero, False), (circled, True)):
+        with patch("gdt_detect.find_glyph_boxes", return_value=[(90, 6, 21, 23)]), patch(
+            "fcf_parse.classify_crop", return_value=detection
+        ):
+            found = fcf._find_modifier_visually(cell)
+        assert found.unresolved is unresolved
+
+
 def test_a_contended_reading_stays_unresolved() -> None:
     """Two modifiers within the rival margin is a real ambiguity; say so."""
     from unittest.mock import patch
@@ -625,3 +655,22 @@ def test_a_contended_reading_stays_unresolved() -> None:
 
     assert found.symbol_id is None
     assert found.unresolved
+
+
+def test_a_divider_broken_for_two_rows_still_splits_the_frame() -> None:
+    """A scan can drop two rows across a whole divider (81810200044's
+    "◎ | Ø0.05 | B"): it is still a rule, not part of the compartment."""
+    import numpy as np
+
+    h, w = 53, 217
+    binary = np.zeros((h, w), np.uint8)
+    binary[:2, :] = binary[-2:, :] = 255
+    for x in (0, 49, 172, w - 3):
+        binary[:, x : x + 3] = 255
+    binary[39:41, 172:175] = 0
+    for x in (15, 100, 185):  # something printed in each compartment
+        binary[20:33, x : x + 10] = 255
+
+    structure = fcf._compartment_structure(binary)
+
+    assert [cell[2] for cell in structure.cells] == [50, 123, 44]

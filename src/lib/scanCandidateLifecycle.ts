@@ -5,6 +5,22 @@ import type {
 } from "@/types/scanCandidate";
 import { bboxOverlapFraction } from "@/lib/scanCandidates";
 
+/**
+ * The backend's rules for detector boxes with nothing in them for a person to
+ * review: a box with no text printed in it (a blank strip between extension
+ * lines), and one found only with every other box whited out that was not
+ * read surely as a value. They are never shown.
+ */
+const BLANK_BOX_RULES = new Set(["nothing_printed", "unsure_revealed"]);
+
+/** ``items`` without the boxes that have nothing in them to review. */
+export function withoutBlankBoxes<T>(
+  items: readonly T[],
+  ruleOf: (item: T) => string | undefined
+): T[] {
+  return items.filter((item) => !BLANK_BOX_RULES.has(ruleOf(item) ?? ""));
+}
+
 export interface MergedScanCandidates {
   candidates: ScanCandidate[];
   mergedDuplicates: number;

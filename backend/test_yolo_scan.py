@@ -1,15 +1,18 @@
 """Detector-driven page and section scans keep the scan-job contract."""
 
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 import callout_detector
 import yolo_scan
 from callout_detector import Detection
+from callout_lines import DETECT_PAD
 
 
 class _Pipeline:
@@ -88,6 +91,89 @@ def test_a_box_with_nothing_printed_in_it_is_not_reviewed(monkeypatch) -> None:
     assert result["review_candidates"] == []
     assert [o["rule"] for o in result["candidate_outcomes"]] == ["nothing_printed"]
     assert [o["state"] for o in result["candidate_outcomes"]] == ["excluded"]
+
+
+def test_a_line_read_as_an_unsure_lone_glyph_is_not_reviewed(monkeypatch) -> None:
+    _detections(monkeypatch, _box(40, 43), _box(200, 44), _box(40, 45, cy=350))
+    pipeline = _Pipeline({43: "1", 44: "1", 45: "8"})
+    pipeline.confidences = {43: 0.3, 44: 0.95, 45: 0.3}
+    # Only the "8" box has text the detector can find.
+    pipeline._run_text_detector = lambda image: (
+        [(12, 12, 20, 20, 0.9)] if image.width - 2 * DETECT_PAD == 45 else []
+    )
+
+    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT)
+
+    rules = {round(o["bbox"]["width"]): (o["state"], o["rule"]) for o in result["candidate_outcomes"]}
+    assert rules[43] == ("excluded", "nothing_printed")
+    # A sure read, or one where the detector sees text, is still reviewed.
+    assert rules[44][0] == "review"
+    assert rules[45][0] == "review"
+
+
+def _context(draw) -> Image.Image:
+    """A 60x40 box's crop with 20 px of page past each long side."""
+    image = Image.new("RGB", (60, 80), "white")
+    draw(ImageDraw.Draw(image))
+    return image
+
+
+def test_ink_that_runs_straight_past_the_box_is_a_drawn_line() -> None:
+    lines = _context(lambda d: [d.line((20, 0, 24, 79), fill="black", width=2), d.line((40, 0, 40, 79), fill="black", width=2)])
+    glyph = _context(lambda d: d.text((25, 30), "1", fill="black", font=ImageFont.load_default(size=20)))
+    leader = _context(
+        lambda d: [d.line((20, 0, 20, 79), fill="black", width=2), d.text((22, 30), "R6", fill="black", font=ImageFont.load_default(size=20))]
+    )
+
+    assert yolo_scan._only_drawn_lines(lines)
+    assert not yolo_scan._only_drawn_lines(glyph)
+    assert not yolo_scan._only_drawn_lines(leader)
+    assert not yolo_scan._only_drawn_lines(_context(lambda d: None))
+
+
+def test_lines_are_judged_on_the_detail_render_around_the_box(monkeypatch) -> None:
+    # Boxes come from the detail render, twice the page's size. Two lines
+    # cross the box there; the same coordinates on the page are blank.
+    _detections(monkeypatch, Detection("dimension", 0.9, cx=200, cy=200, width=43, height=40, angle=0.0))
+    pipeline = _Pipeline({43: "1"})
+    pipeline.confidences = {43: 0.3}
+    detail = Image.new("RGB", (800, 800), "white")
+    ImageDraw.Draw(detail).line((190, 0, 190, 799), fill="black", width=2)
+    ImageDraw.Draw(detail).line((210, 0, 210, 799), fill="black", width=2)
+
+    result = yolo_scan.scan_with_detector(
+        pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT, detail_image=detail
+    )
+
+    assert [(o["state"], o["rule"]) for o in result["candidate_outcomes"]] == [("excluded", "nothing_printed")]
+
+
+def test_a_failed_scan_stops_the_zoomed_views_still_to_come(monkeypatch) -> None:
+    _detections(monkeypatch, _box(40, 43))
+    pipeline = _Pipeline({})
+
+    def broken(crops, *, batch_size):
+        raise RuntimeError("recogniser failed")
+
+    pipeline._recognize_page_batch = broken
+    released, looked_at = threading.Event(), []
+
+    def look(render_region, scope, size):
+        looked_at.append(scope)
+        released.wait(2)
+        return []
+
+    monkeypatch.setattr(yolo_scan, "_view_scopes", lambda image, layout: [{"x": i} for i in range(3)])
+    monkeypatch.setattr(yolo_scan, "_detect_section", look)
+
+    with pytest.raises(RuntimeError):
+        yolo_scan.scan_with_detector(
+            pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT, render_region=lambda box, zoom: None
+        )
+    released.set()
+    time.sleep(0.3)
+
+    assert len(looked_at) <= 1
 
 
 def test_european_decimals_read_the_comma_as_the_decimal_point(monkeypatch) -> None:
@@ -347,6 +433,23 @@ def test_a_box_found_with_the_page_boxes_hidden_is_read_after_them(monkeypatch) 
     assert [r["text"] for r in result["regions"]] == ["10", "0.29"]
 
 
+def test_a_hidden_pass_box_is_published_only_when_read_surely(monkeypatch) -> None:
+    """With every value whited out, the detector boxes the bare gaps between
+    extension lines: a hidden-pass box read unsurely, or as no value, is
+    neither published nor reviewed."""
+    calls = iter([[_box(40, 40)], [_box(120, 41), _box(200, 42), _box(280, 43), _box(360, 44)]])
+    monkeypatch.setattr(callout_detector, "detect", lambda image: next(calls))
+    pipeline = _Pipeline({40: "10", 41: "0.29", 42: "2", 43: "1", 44: "C"})
+    pipeline.confidences = {40: 0.9, 41: 0.99, 42: 0.26, 43: 0.95, 44: 0.99}
+
+    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 100), "white"), layout=_LAYOUT)
+
+    assert [r["text"] for r in result["regions"]] == ["10", "0.29"]
+    assert result["review_candidates"] == []
+    rules = {round(o["bbox"]["width"]): (o["state"], o["rule"]) for o in result["candidate_outcomes"]}
+    assert rules[42] == rules[43] == rules[44] == ("excluded", "unsure_revealed")
+
+
 def test_a_hidden_pass_box_sharing_a_found_box_is_not_read_again(monkeypatch) -> None:
     """Ink left at a whited-out box's edge is that value again; a box that
     only touches a found one is a value of its own."""
@@ -404,12 +507,21 @@ def test_a_detected_note_is_read_line_by_line_and_replaces_values_inside(monkeyp
     _detections(monkeypatch, _box(40, 40), _box(230, 41), note)
     # Every note line crop is the note crop's width less the padding.
     pipeline = _Pipeline({40: "10", 41: "2", 224: "DEBURR ALL EDGES"})
+    partials = []
 
-    result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 100), "white"), layout=_LAYOUT)
+    result = yolo_scan.scan_with_detector(
+        pipeline,
+        Image.new("RGB", (400, 100), "white"),
+        layout=_LAYOUT,
+        progress_callback=lambda **p: partials.append(p["partial_result"]) if "partial_result" in p else None,
+    )
 
     texts = [r["text"] for r in result["regions"]]
     assert texts == ["10", "DEBURR ALL EDGES\nDEBURR ALL EDGES"]
     assert result["regions"][1]["label"] == "General Notes"
+    # The "2" inside the note is never published: as a balloon it would
+    # outlive the note's withdrawal and block the note itself.
+    assert partials and all(r["text"] != "2" for p in partials for r in p["regions"])
 
 
 def test_a_re_read_keeps_the_line_read_s_decimal_point() -> None:
