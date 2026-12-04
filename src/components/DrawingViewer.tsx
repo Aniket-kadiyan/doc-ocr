@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -41,6 +42,7 @@ import {
   areAllValueBalloonsHidden,
   areAnyValueBalloonsVisible,
 } from "@/lib/balloonVisibility";
+import { findBalloon, type BalloonLocation } from "@/lib/balloonFinder";
 import {
   runSectionScanQueue,
   type QueuedScanSection,
@@ -97,6 +99,7 @@ import { layoutReferenceTags } from "@/lib/referenceTagLayout";
 import { ReferencePanel } from "@/components/ReferencePanel";
 import { referenceColor } from "@/lib/referenceColors";
 import { Toolbar } from "@/components/Toolbar";
+import { BalloonFinder } from "@/components/BalloonFinder";
 import { Sidebar } from "@/components/Sidebar";
 import { AnnotationPopup } from "@/components/AnnotationPopup";
 import { ValueEditor } from "@/components/ValueEditor";
@@ -246,11 +249,15 @@ export function DrawingViewer() {
   // The ref feeds scans; this copy is what the toolbar shows.
   const [openFileName, setOpenFileName] = useState<string | null>(null);
   const stageRef = useRef<Konva.Stage>(null);
+  const drawingViewportRef = useRef<HTMLDivElement>(null);
+  const pendingBalloonFocusRef = useRef<BalloonLocation | null>(null);
   const projectIdRef = useRef("");
 
   const [konvaImage, setKonvaImage] = useState<
     HTMLImageElement | HTMLCanvasElement | null
   >(null);
+  const [renderedPage, setRenderedPage] = useState<number | null>(null);
+  const [balloonFinderOpen, setBalloonFinderOpen] = useState(false);
   /** Guards the async display render against a page flip landing after it. */
   const renderSeqRef = useRef(0);
   const renderedRasterPageRef = useRef<{
@@ -530,6 +537,7 @@ export function DrawingViewer() {
       sourceCanvasRef.current = canvas;
       setStageSize({ width, height });
       setKonvaImage(canvas);
+      setRenderedPage(page);
 
       const pdfPage = await doc.getPage(page);
       const unscaled = pdfPage.getViewport({
@@ -569,6 +577,7 @@ export function DrawingViewer() {
       setTotalPages(totalPages);
       setStageSize({ width, height });
       setKonvaImage(canvas);
+      setRenderedPage(page);
     },
     [setTotalPages]
   );
@@ -711,6 +720,9 @@ export function DrawingViewer() {
   // so both paths render at the same scale and produce matching bbox coords.
   const loadSource = useCallback(
     async (file: File, rotations: PageRotations) => {
+      pendingBalloonFocusRef.current = null;
+      setBalloonFinderOpen(false);
+      setRenderedPage(null);
       const sourceKind = await detectSourceFileKind(file);
       if (isPdfKind(sourceKind)) {
         const doc = await loadPdfDocument(file);
@@ -871,6 +883,9 @@ export function DrawingViewer() {
   // project so it doesn't auto-restore on the next reload.
   const handleRemoveDrawing = async () => {
     const id = projectId;
+    pendingBalloonFocusRef.current = null;
+    setBalloonFinderOpen(false);
+    setRenderedPage(null);
     setKonvaImage(null);
     setPdfDoc(null);
     setRasterFile(null);
@@ -974,6 +989,7 @@ export function DrawingViewer() {
   // Select an annotation and follow it to its page so it's actually on screen.
   const handleSelect = useCallback(
     (id: string | null) => {
+      pendingBalloonFocusRef.current = null;
       setSelectedScanCandidateId(null);
       if (!id) {
         setSelectedId(null);
@@ -985,6 +1001,63 @@ export function DrawingViewer() {
     },
     [annotations, currentPage, setCurrentPage]
   );
+
+  const centerBalloon = useCallback((box: BBox) => {
+    const viewport = drawingViewportRef.current;
+    const stage = stageRef.current;
+    if (!viewport || !stage) return;
+    const viewportBounds = viewport.getBoundingClientRect();
+    const stageBounds = stage.container().getBoundingClientRect();
+    const centerX = (box.x + box.width / 2) * stage.scaleX();
+    const centerY = (box.y + box.height / 2) * stage.scaleY();
+    const drawingLeft = viewport.scrollLeft + stageBounds.left - viewportBounds.left;
+    const drawingTop = viewport.scrollTop + stageBounds.top - viewportBounds.top;
+    viewport.scrollTo({
+      left: drawingLeft + centerX - viewport.clientWidth / 2,
+      top: drawingTop + centerY - viewport.clientHeight / 2,
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    const location = pendingBalloonFocusRef.current;
+    if (!location) return;
+    if (location.page !== currentPage) {
+      pendingBalloonFocusRef.current = null;
+      return;
+    }
+    if (!konvaImage || renderedPage !== currentPage) return;
+    pendingBalloonFocusRef.current = null;
+    centerBalloon(location.box);
+  }, [centerBalloon, currentPage, konvaImage, renderedPage]);
+
+  const handleFindBalloon = (query: string): string | null => {
+    const result = findBalloon(
+      query,
+      annotations,
+      scanCandidates,
+      reviewBalloonsVisible
+    );
+    if ("error" in result) return result.error;
+    const { location } = result;
+    if (
+      !Number.isInteger(location.page) ||
+      location.page < 1 ||
+      location.page > totalPages
+    ) {
+      return "This balloon's page is unavailable.";
+    }
+
+    setSelectedId(location.kind === "saved" ? location.id : null);
+    setSelectedScanCandidateId(location.kind === "review" ? location.id : null);
+    if (location.page === currentPage && renderedPage === currentPage) {
+      pendingBalloonFocusRef.current = null;
+      centerBalloon(location.box);
+    } else {
+      pendingBalloonFocusRef.current = location;
+      setCurrentPage(location.page);
+    }
+    return null;
+  };
 
   // A click on the value rectangle opens the same editor as its sidebar row.
   const handleOpen = useCallback(
@@ -2056,6 +2129,7 @@ export function DrawingViewer() {
 
   const openScanCandidate = useCallback(
     (candidate: ScanCandidate) => {
+      pendingBalloonFocusRef.current = null;
       setSelectionError(null);
       setSelectedId(null);
       setSelectedScanCandidateId(candidate.id);
@@ -2389,6 +2463,16 @@ export function DrawingViewer() {
         hasOkBalloons={hasOkBalloons}
         hasReviewBalloons={hasReviewBalloons}
         hasBalloons={hasOkBalloons || hasReviewBalloons}
+        canFindBalloon={
+          renderedPage !== null &&
+          (hasOkBalloons || hasReviewBalloons) &&
+          !drawingActive &&
+          !isProcessing &&
+          !isRotatingPage &&
+          !editingValueId &&
+          scanProgress === null
+        }
+        onOpenBalloonFinder={() => setBalloonFinderOpen(true)}
         onSelectScanSection={() => {
           setSelectionError(null);
           setSelectedScanSections([]);
@@ -2425,6 +2509,7 @@ export function DrawingViewer() {
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <div
+            ref={drawingViewportRef}
             className="flex-1 overflow-auto p-4"
             onMouseDown={(event) => {
               if (event.target === event.currentTarget && !drawingActive) {
@@ -2728,6 +2813,13 @@ export function DrawingViewer() {
           onEdit={handleOpen}
         />
       </div>
+
+      {balloonFinderOpen && (
+        <BalloonFinder
+          onFind={handleFindBalloon}
+          onClose={() => setBalloonFinderOpen(false)}
+        />
+      )}
 
       <AnnotationPopup onReviewResolved={resolveScanCandidate} />
 

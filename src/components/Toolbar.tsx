@@ -35,6 +35,8 @@ interface ToolbarProps {
   hasOkBalloons: boolean;
   hasReviewBalloons: boolean;
   hasBalloons: boolean;
+  canFindBalloon: boolean;
+  onOpenBalloonFinder: () => void;
   onSelectScanSection: () => void;
   onScanWholePage: () => void;
   findingReferencePoints: boolean;
@@ -72,6 +74,7 @@ type IconName =
   | "export"
   | "settings"
   | "balloon"
+  | "search"
   | "progress"
   | "previous"
   | "next"
@@ -180,6 +183,13 @@ function ActionIcon({ name }: { name: IconName }) {
         </>
       )}
 
+      {name === "search" && (
+        <>
+          <circle cx="10.5" cy="10.5" r="6" />
+          <path d="m15 15 5 5" />
+        </>
+      )}
+
       {name === "progress" && (
         <>
           <path d="M4 19V5" />
@@ -264,6 +274,8 @@ export function Toolbar({
   hasOkBalloons,
   hasReviewBalloons,
   hasBalloons,
+  canFindBalloon,
+  onOpenBalloonFinder,
   onSelectScanSection,
   onScanWholePage,
   findingReferencePoints,
@@ -797,6 +809,17 @@ export function Toolbar({
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenBalloonFinder}
+            disabled={!canFindBalloon}
+            aria-haspopup="dialog"
+            className="qtracx-topbar-action"
+          >
+            <ActionIcon name="search" />
+            <span>Find balloon</span>
+          </button>
 
           <button
             type="button"
