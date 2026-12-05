@@ -49,6 +49,7 @@ import {
   type ScanRunOutcome,
   type SectionQueuePosition,
 } from "@/lib/sectionScanQueue";
+import { ScanTiming } from "@/lib/scanTiming";
 import {
   completedReferencePages,
   referenceScanNotices,
@@ -181,6 +182,7 @@ const DRAWING_BACKGROUND_NAME = "drawing-background";
 interface AutoBalloonRunOptions {
   manageProcessing?: boolean;
   sectionPosition?: SectionQueuePosition;
+  timing?: ScanTiming;
 }
 
 const waitForBrowserPaint = () =>
@@ -204,7 +206,8 @@ async function readTitleFieldAnnotations(
   pageCanvas: HTMLCanvasElement,
   page: number,
   createdAt: number,
-  sourcePdf?: Blob
+  sourcePdf?: Blob,
+  timingJobId?: string
 ): Promise<Annotation[]> {
   try {
     // The source canvas is in annotation pixels, PDF_RENDER_SCALE per point.
@@ -212,7 +215,8 @@ async function readTitleFieldAnnotations(
       pageCanvas,
       sourcePdf
         ? { pdf: sourcePdf, page, renderScale: PDF_RENDER_SCALE }
-        : undefined
+        : undefined,
+      timingJobId
     );
     return titleFieldAnnotations(
       fields,
@@ -1264,6 +1268,7 @@ export function DrawingViewer() {
 
       // Scan a higher-resolution PDF render when available. Raster drawings
       // use their original pixels; a non-current TIFF page is decoded here.
+      options.timing?.step("render");
       let scanCanvas = source;
       let scanScale = 1;
       if (pdfDoc) {
@@ -1290,6 +1295,7 @@ export function DrawingViewer() {
         ).canvas;
       }
 
+      options.timing?.step("prepare");
       const projectAtStart = projectIdRef.current;
       const scanRunId = uuidv4();
       const manageProcessing = options.manageProcessing ?? true;
@@ -1362,6 +1368,7 @@ export function DrawingViewer() {
           }
         }
         const scanResult = await runAutoBalloonScan({
+          timing: options.timing,
           sourceCanvas: scanCanvas,
           sourcePdf,
           pdfRenderScale: PDF_RENDER_SCALE * scanScale,
@@ -1521,16 +1528,19 @@ export function DrawingViewer() {
         // scanned. Fields already present are skipped, so running more than one
         // section — or re-scanning — never duplicates them.
         if (scopeKind === "page") {
+          options.timing?.step("title");
           newAnnotations.push(
             ...(await readTitleFieldAnnotations(
               source,
               scanPage,
               now,
-              sourcePdf
+              sourcePdf,
+              options.timing?.lastJobId
             ))
           );
         }
 
+        options.timing?.step("save");
         if (newAnnotations.length > 0 || filtered.upgrades.length > 0) {
           // Atomic per-section commit: save these balloons before the queue is
           // allowed to start its next section.
@@ -1540,6 +1550,7 @@ export function DrawingViewer() {
             useAnnotationStore.getState().annotations
           );
         }
+        options.timing?.added(newAnnotations.length);
         replaceScanCandidates(mergedCandidates.candidates);
         await saveScanCandidates(projectAtStart, mergedCandidates.candidates);
         setScanOverlay(null);
@@ -1939,6 +1950,7 @@ export function DrawingViewer() {
   const startSelectedSectionScan = useCallback(async () => {
     const sections = [...selectedScanSections];
     if (sections.length === 0) return;
+    const timing = new ScanTiming("sections");
 
     setSelectedScanSections([]);
     setActiveMetadataField(null);
@@ -1952,14 +1964,17 @@ export function DrawingViewer() {
           runAutoBalloon(section.bbox, "section", section.page, {
             manageProcessing: false,
             sectionPosition: position,
+            timing,
           }),
-        afterSection: async (_section, _position, aggregate) => {
+        afterSection: async (_section, position, aggregate) => {
           setScanSummary(aggregate);
+          if (position.current === position.total) timing.finish("succeeded");
           // Yield after the atomic insert/save so this section's balloons are
           // visibly painted before the next OCR job starts.
           await waitForBrowserPaint();
         },
       });
+      timing.finish(result.status);
       if (result.completedSections > 0) {
         setScanSummary(result.summary);
         await runAutomaticReferencePass(
@@ -1967,6 +1982,7 @@ export function DrawingViewer() {
         );
       }
     } finally {
+      timing.finish("failed");
       setIsProcessing(false);
     }
   }, [
@@ -1981,6 +1997,7 @@ export function DrawingViewer() {
   const scanWholePage = useCallback(async () => {
     const source = sourceCanvasRef.current;
     if (!source) return;
+    const timing = new ScanTiming("page");
     setSelectedScanSections([]);
     setSelectedReferenceSymbol(null);
     setActiveMetadataField(null);
@@ -1992,12 +2009,14 @@ export function DrawingViewer() {
         { x: 0, y: 0, width: source.width, height: source.height },
         "page",
         currentPage,
-        { manageProcessing: false }
+        { manageProcessing: false, timing }
       );
+      timing.finish(outcome.status);
       if (outcome.status === "succeeded") {
         await runAutomaticReferencePass([currentPage]);
       }
     } finally {
+      timing.finish("failed");
       setIsProcessing(false);
     }
   }, [

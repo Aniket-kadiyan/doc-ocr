@@ -26,6 +26,7 @@ from app_logging import (
     safe_exception_details,
 )
 import run_report
+from scan_timing import GpuSampler
 
 ScanJobStatus = Literal[
     "queued",
@@ -100,6 +101,7 @@ class _ScanJob:
     stage_started_at: float = field(default_factory=time)
     stage_start_completed: int = 0
     cancel_requested: bool = False
+    timing_report: run_report.RunReport | None = None
 
 
 class ScanJobManager:
@@ -217,6 +219,24 @@ class ScanJobManager:
             ):
                 return None
             return self._snapshot(job) if job else None
+
+    def timing_report(
+        self, job_id: str, owner_id: str
+    ) -> tuple[run_report.RunReport | None, dict[str, Any]] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.owner_id != owner_id:
+                return None
+            details = {
+                "id": job_id,
+                "page": job.metadata.get("page", "?"),
+                "status": job.status,
+                "queue_ms": round(max(
+                    0.0, (job.started_at or job.finished_at or time()) - job.created_at
+                ) * 1000, 2),
+                "detected": int((job.result or {}).get("detected_count", 0)),
+            }
+            return job.timing_report, details
 
     def capacity_status(self) -> dict[str, Any]:
         """Return executor capacity and live workload without job contents."""
@@ -383,11 +403,17 @@ class ScanJobManager:
             ),
             details,
         ).start()
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is not None:
+                job.timing_report = report
+        gpu_sampler = GpuSampler()
         with log_context(**(inherited_context or {}), job_id=job_id):
             with run_report.activate(report):
                 try:
                     self._run_with_context(job_id, work)
                 finally:
+                    report.gpu_samples = gpu_sampler.finish()
                     self._finish_run_report(job_id, report)
 
     def _finish_run_report(

@@ -30,7 +30,7 @@ from image_preprocess import (
     clahe_rgb,
 )
 from inference_gate import InferenceCapacityGate, get_inference_gate
-from run_report import StepHandle, step
+from run_report import StepHandle, current_run, model_identity, step, trace_span
 from ocr_model_pool import OcrModelBundlePool
 from ocr_runtime import (
     PaddleRuntimeInfo,
@@ -60,6 +60,12 @@ from symbol_vision import (
 )
 
 logger = logging.getLogger(__name__)
+
+_PADDLE_MODELS = {
+    "text_detector": "PP-OCRv5_mobile_det",
+    "text_recognizer": "PP-OCRv6_medium_rec",
+    "text_line_orientation": "PP-LCNet_x1_0_textline_ori",
+}
 
 # Identifies the OCR package the running backend actually loaded, surfaced on
 # /health. The backend imports these modules once at startup, so editing them
@@ -483,6 +489,17 @@ class OcrPipeline:
         self,
         operation: str,
     ) -> TypingIterator[OcrPipeline]:
+        if current_run() is None:
+            with self._lease_bundle(operation) as bundle:
+                yield bundle
+            return
+        name = _PADDLE_MODELS.get(operation, f"PaddleOCR {self._paddle_version} pipeline")
+        device = effective_device(self._configured_device, self._paddle_runtime)
+        with model_identity(name, device), self._lease_bundle(operation) as bundle:
+            yield bundle
+
+    @contextmanager
+    def _lease_bundle(self, operation: str) -> TypingIterator[OcrPipeline]:
         model_pool = getattr(self, "_model_pool", None)
         if model_pool is not None:
             with model_pool.lease(operation) as bundle:
@@ -543,7 +560,7 @@ class OcrPipeline:
 
                     # The UI sends tightly cropped CAD dimensions, not full documents.
                     # Running these document-level models adds latency without helping OCR.
-                    text_detection_model_name="PP-OCRv5_mobile_det",
+                    text_detection_model_name=_PADDLE_MODELS["text_detector"],
                     use_doc_orientation_classify=False,
                     use_doc_unwarping=False,
                     
@@ -608,7 +625,7 @@ class OcrPipeline:
 
         try:
             self._text_detector = detector_class(
-                model_name="PP-OCRv5_mobile_det",
+                model_name=_PADDLE_MODELS["text_detector"],
                 thresh=0.2,
                 box_thresh=0.4,
                 **self._device_kwargs(),
@@ -635,7 +652,7 @@ class OcrPipeline:
 
         try:
             self._text_recognizer = recognizer_class(
-                model_name="PP-OCRv6_medium_rec",
+                model_name=_PADDLE_MODELS["text_recognizer"],
                 **self._device_kwargs(),
             )
             self._text_recognizer_available = True
@@ -644,7 +661,7 @@ class OcrPipeline:
 
         try:
             self._text_orientation = orientation_class(
-                model_name="PP-LCNet_x1_0_textline_ori",
+                model_name=_PADDLE_MODELS["text_line_orientation"],
                 **self._device_kwargs(),
             )
             self._text_orientation_available = True
@@ -6293,11 +6310,15 @@ class OcrPipeline:
                     candidates=neutral_overlay_candidates,
                 ),
             )
-            batch_results = self._recognize_page_batch(
-                candidate_crops[batch_start:batch_end],
-                batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
-                reading_hints=candidate_reading_hints[batch_start:batch_end],
-            )
+            with trace_span(
+                "Classic batch recognition",
+                first_object=batch_start + 1, object_count=batch_end - batch_start,
+            ):
+                batch_results = self._recognize_page_batch(
+                    candidate_crops[batch_start:batch_end],
+                    batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
+                    reading_hints=candidate_reading_hints[batch_start:batch_end],
+                )
             if len(batch_results) != batch_end - batch_start:
                 raise RuntimeError(
                     "Page recognition batch returned an unexpected result count"
@@ -6852,53 +6873,56 @@ class OcrPipeline:
                 operation_label="Authoritative value OCR",
                 candidate_count=authoritative_total,
             )
-            previous_result = dict(record["result"])
-            record["preliminary_result"] = previous_result
-            authoritative_crops = build_authoritative_crops(
-                image,
-                record["bbox"],
-                record["polygon"],
-            )
-            tight_crop = authoritative_crops[0]
-            tight_result = self.recognize(
-                tight_crop.image,
-                debug_dump=debug_dump,
-                debug_dump_force=debug_dump_force,
-                compute_text_bbox=True,
-            )
-            authoritative_attempts = [
-                assess_authoritative_result(tight_result, tight_crop)
-            ]
-            if authoritative_result_needs_retry(authoritative_attempts[0]):
-                padded_crop = authoritative_crops[1]
-                padded_result = self.recognize(
-                    padded_crop.image,
+            with trace_span(
+                "Classic object reread", first_object=record_index + 1, object_count=1,
+            ):
+                previous_result = dict(record["result"])
+                record["preliminary_result"] = previous_result
+                authoritative_crops = build_authoritative_crops(
+                    image,
+                    record["bbox"],
+                    record["polygon"],
+                )
+                tight_crop = authoritative_crops[0]
+                tight_result = self.recognize(
+                    tight_crop.image,
                     debug_dump=debug_dump,
                     debug_dump_force=debug_dump_force,
                     compute_text_bbox=True,
                 )
-                authoritative_attempts.append(
-                    assess_authoritative_result(padded_result, padded_crop)
+                authoritative_attempts = [
+                    assess_authoritative_result(tight_result, tight_crop)
+                ]
+                if authoritative_result_needs_retry(authoritative_attempts[0]):
+                    padded_crop = authoritative_crops[1]
+                    padded_result = self.recognize(
+                        padded_crop.image,
+                        debug_dump=debug_dump,
+                        debug_dump_force=debug_dump_force,
+                        compute_text_bbox=True,
+                    )
+                    authoritative_attempts.append(
+                        assess_authoritative_result(padded_result, padded_crop)
+                    )
+                accurate_result = resolve_authoritative_hypotheses(
+                    previous_result,
+                    authoritative_attempts,
                 )
-            accurate_result = resolve_authoritative_hypotheses(
-                previous_result,
-                authoritative_attempts,
-            )
-            # Normalise exactly as the preliminary read is normalised above.
-            # Without this the authoritative text was published raw, so a
-            # value that only the re-read got right kept whatever glyph the
-            # recogniser happened to emit — a depth callout reached the sheet
-            # as "M3x0.5-6H \u2193 13" while the identical preliminary read
-            # would have been published as "M3x0.5-6H \u21a7 13".
-            accurate_text = normalize_page_value_text(
-                strip_foreign_glyphs(str(accurate_result.get("text") or ""))
-            )
-            accurate_result = dict(accurate_result)
-            accurate_result["text"] = accurate_text
-            record["result"] = accurate_result
-            record["text"] = accurate_text
-            record["recognized"] = bool(accurate_text)
-            record["authoritative_reread"] = True
+                # Normalise exactly as the preliminary read is normalised above.
+                # Without this the authoritative text was published raw, so a
+                # value that only the re-read got right kept whatever glyph the
+                # recogniser happened to emit — a depth callout reached the sheet
+                # as "M3x0.5-6H \u2193 13" while the identical preliminary read
+                # would have been published as "M3x0.5-6H \u21a7 13".
+                accurate_text = normalize_page_value_text(
+                    strip_foreign_glyphs(str(accurate_result.get("text") or ""))
+                )
+                accurate_result = dict(accurate_result)
+                accurate_result["text"] = accurate_text
+                record["result"] = accurate_result
+                record["text"] = accurate_text
+                record["recognized"] = bool(accurate_text)
+                record["authoritative_reread"] = True
             report(
                 stage="rereading",
                 message=(

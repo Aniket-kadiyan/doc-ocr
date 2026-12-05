@@ -104,7 +104,8 @@ export async function runSegment(
  */
 export async function runPageTitleFields(
   pageCanvas: HTMLCanvasElement,
-  sourcePdf?: TitleFieldSourcePdf
+  sourcePdf?: TitleFieldSourcePdf,
+  timingJobId?: string
 ) {
   apiHealth = await checkOcrApiHealth();
   if (!apiHealth.available) {
@@ -112,7 +113,7 @@ export async function runPageTitleFields(
       "PaddleOCR API is not running. Start it with: uvicorn main:app --reload --port 8000"
     );
   }
-  return runTitleFields(pageCanvas, undefined, sourcePdf);
+  return runTitleFields(pageCanvas, undefined, sourcePdf, timingJobId);
 }
 
 /**

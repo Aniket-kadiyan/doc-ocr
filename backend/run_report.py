@@ -151,6 +151,55 @@ _STEP_PATH: ContextVar[tuple[str, ...]] = ContextVar(
     "qtracx_run_report_step",
     default=(),
 )
+_TRACE_SCOPE: ContextVar[tuple[str, int, int]] = ContextVar(
+    "qtracx_trace_scope", default=("", 0, 0)
+)
+_MODEL: ContextVar[tuple[str, str]] = ContextVar("qtracx_trace_model", default=("", ""))
+
+
+@contextmanager
+def trace_span(
+    name: str, *, first_object: int = 0, object_count: int = 0
+) -> Iterator[None]:
+    report = current_run()
+    if report is None:
+        yield
+        return
+    token = _TRACE_SCOPE.set((name, first_object, object_count))
+    started = perf_counter()
+    try:
+        yield
+    finally:
+        _TRACE_SCOPE.reset(token)
+        report.trace_span(name, started, perf_counter(), first_object, object_count)
+
+
+@contextmanager
+def model_identity(name: str, device: str) -> Iterator[None]:
+    token = _MODEL.set((name, device))
+    try:
+        yield
+    finally:
+        _MODEL.reset(token)
+
+
+def scan_route(name: str) -> None:
+    report = current_run()
+    if report is not None:
+        report.route = name
+
+
+@contextmanager
+def title_timing(parent: "RunReport | None") -> Iterator[None]:
+    if parent is None:
+        yield
+        return
+    report = RunReport("title", parent.run_id, "Title fields")
+    with activate(report):
+        try:
+            yield
+        finally:
+            parent.set_title_trace(report)
 
 
 class StepHandle:
@@ -198,15 +247,22 @@ def record_model_call(
     *,
     waited_seconds: float,
     active_seconds: float,
+    started_at: float | None = None,
+    model: str = "",
+    device: str = "",
 ) -> None:
     """Charge one inference-gate lease to the active scan report."""
 
     report = _CURRENT.get()
     if report is not None:
+        identity, target = _MODEL.get()
         report.model_call(
             operation,
             max(0.0, waited_seconds),
             max(0.0, active_seconds),
+            started_at if started_at is not None else perf_counter() - active_seconds,
+            model or identity or operation,
+            device or target or "unknown",
         )
         path = _STEP_PATH.get()
         if path:
@@ -354,6 +410,11 @@ class RunReport:
         self.model_calls = 0
         self.model_seconds = 0.0
         self.model_wait_seconds = 0.0
+        self.route = ""
+        self.model_trace: list[dict[str, Any]] = []
+        self.span_trace: list[dict[str, Any]] = []
+        self.gpu_samples: list[dict[str, int | float]] = []
+        self.title_trace: dict[str, Any] | None = None
         self.path: Path | None = None
         self.rule_counts: dict[str, int] = {}
         self.steps: dict[tuple[str, ...], _Step] = {}
@@ -425,7 +486,24 @@ class RunReport:
         if changed:
             self._write_running()
 
-    def model_call(self, operation: str, waited: float, active: float) -> None:
+    def trace_span(
+        self, name: str, start: float, end: float, first: int, count: int
+    ) -> None:
+        with self._lock:
+            self.span_trace.append({
+                "stage": name,
+                "start_ms": self._offset(start),
+                "wall_ms": round((end - start) * 1000, 2),
+                **({"first_object": first, "object_count": count} if count else {}),
+            })
+
+    def _offset(self, timestamp: float) -> float:
+        return round(max(0.0, timestamp - self.started) * 1000, 2)
+
+    def model_call(
+        self, operation: str, waited: float, active: float, started_at: float,
+        model: str, device: str
+    ) -> None:
         sample = _resources()
         with self._lock:
             if self.ended is not None:
@@ -433,6 +511,17 @@ class RunReport:
             self.model_calls += 1
             self.model_seconds += active
             self.model_wait_seconds += waited
+            scope, first, count = _TRACE_SCOPE.get()
+            self.model_trace.append({
+                "operation": operation,
+                "model": model,
+                "device": device,
+                "stage": scope or (self._stage.name if self._stage else "preparing"),
+                "start_ms": self._offset(started_at),
+                "active_ms": round(active * 1000, 2),
+                "wait_ms": round(waited * 1000, 2),
+                **({"first_object": first, "object_count": count} if count else {}),
+            })
             if self._stage is not None:
                 self._stage.model_calls += 1
                 self._stage.model_seconds += active
@@ -444,6 +533,57 @@ class RunReport:
                 item.seconds += active
                 item.slowest = max(item.slowest, active)
             self._end_resources = sample
+
+    def set_title_trace(self, report: "RunReport") -> None:
+        metrics = report.timing_snapshot()
+        with self._lock:
+            self.title_trace = {
+                "route": metrics["route"],
+                "wall_ms": metrics["wall_ms"],
+                "models": metrics["models"],
+            }
+
+    def timing_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            seconds = self.total_seconds
+            cpu_average = None
+            if (
+                seconds > 0 and self._start_resources and self._end_resources
+                and self._start_resources.rss_bytes is not None
+                and self._end_resources.rss_bytes is not None
+            ):
+                cpu_seconds = self._end_resources.cpu_seconds - self._start_resources.cpu_seconds
+                cpu_average = round(max(0.0, cpu_seconds) / seconds / (os.cpu_count() or 1) * 100, 1)
+            spans = sorted(self.span_trace, key=lambda span: span["start_ms"])
+            stages = []
+            if self.stages and self._offset(self.stages[0].started) >= 1:
+                stages.append({
+                    "stage": "worker setup",
+                    "start_ms": 0,
+                    "wall_ms": self._offset(self.stages[0].started),
+                })
+            for stage in self.stages:
+                name = stage.name
+                if "Zoomed callout detection" in stage.operations:
+                    name = "join zoom detection"
+                stages.append({
+                    "stage": name,
+                    "start_ms": self._offset(stage.started),
+                    "wall_ms": round(stage.seconds * 1000, 2),
+                })
+            return {
+                "route": self.route or "Scan preparation",
+                "wall_ms": round(seconds * 1000, 2),
+                "stages": stages,
+                "stage_details": [span for span in spans if "object_count" not in span],
+                "objects_and_batches": [
+                    span for span in spans if "object_count" in span
+                ],
+                "models": sorted(self.model_trace, key=lambda call: call["start_ms"]),
+                "cpu_average_percent": cpu_average,
+                "gpu": self.gpu_samples,
+                "title": self.title_trace,
+            }
 
     def _step(self, path: tuple[str, ...]) -> _Step:
         item = self.steps.get(path)
