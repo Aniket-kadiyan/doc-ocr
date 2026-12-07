@@ -472,9 +472,46 @@ def create_checksheet_template(
         }
 
 
+def _frame_for_drawn_box(
+    frames: list[dict[str, Any]], box: tuple[float, float, float, float]
+) -> dict[str, Any] | None:
+    """The surely read frame the drawn ``box`` (x, y, w, h) was drawn around.
+
+    A frame counts when its centre is inside the box or the box's centre is
+    inside it (a box drawn tighter than the frame); with neighbours in the
+    surroundings too (stacked frames), the one sharing most area wins.
+    """
+    bx, by, bw, bh = box
+    best, best_area = None, 0.0
+    for frame in frames:
+        if frame.get("needs_review"):
+            continue
+        f = frame["bbox"]
+        fx, fy, fw, fh = f["x"], f["y"], f["width"], f["height"]
+        centre_in_box = bx <= fx + fw / 2 <= bx + bw and by <= fy + fh / 2 <= by + bh
+        box_in_frame = fx <= bx + bw / 2 <= fx + fw and fy <= by + bh / 2 <= fy + fh
+        if not (centre_in_box or box_in_frame):
+            continue
+        area = max(0.0, min(bx + bw, fx + fw) - max(bx, fx)) * max(
+            0.0, min(by + bh, fy + fh) - max(by, fy)
+        )
+        if area > best_area:
+            best, best_area = frame, area
+    return best
+
+
 @app.post("/ocr/recognize", dependencies=protected_request)
 async def recognize_region(
     file: UploadFile = File(...),
+    context: UploadFile | None = File(
+        None,
+        description=(
+            "The same crop with the page in its padding instead of white. "
+            "Given one, a feature control frame around drawn_box is read from "
+            "it and replaces the text read: OCR has no ◎ and reads it as 0."
+        ),
+    ),
+    drawn_box: str | None = Form(None, description="x,y,w,h of the drawn box in crop pixels"),
     debug_dump: bool = Query(
         False,
         description="Write pipeline steps to backend/debug_output/",
@@ -517,6 +554,26 @@ async def recognize_region(
         **result,
         "type": dim_type if isinstance(dim_type, str) else dim_type.value,
     }
+
+    if context is not None and drawn_box:
+        surroundings = Image.open(io.BytesIO(await context.read())).convert("RGB")
+        box = tuple(float(v) for v in drawn_box.split(","))
+        frames = await run_in_threadpool(pipeline._frame_regions, surroundings)
+        frame = _frame_for_drawn_box(frames, box) if len(box) == 4 else None
+        if frame is not None:
+            response.update(
+                {
+                    key: frame[key]
+                    for key in ("text", "type", "category", "subtype", "label", "confidence", "orientation", "rotation")
+                    if key in frame
+                }
+            )
+            response.update(
+                engine="gdt_frame",
+                needs_review=False,
+                text_bbox=frame["bbox"],
+                symbols_detected={},
+            )
 
     # Additive: present only when asked for. A failure here degrades this one
     # key to an error record and leaves the OCR result intact, because an

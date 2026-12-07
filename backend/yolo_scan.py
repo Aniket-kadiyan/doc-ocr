@@ -14,6 +14,7 @@ already located by the user and goes straight to OCR.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import statistics
@@ -27,6 +28,7 @@ import numpy as np
 from PIL import Image
 
 import callout_detector
+import scan_debug
 from callout_lines import read_callout_lines, text_boxes
 from phi_detector import TOPO_ACCEPT as PHI_TOPOLOGY_ACCEPT, detect_phi_topology
 from feature_classifier import classify_feature
@@ -44,6 +46,9 @@ from page_value_filters import (
     normalize_page_value_text,
     split_annotated_value,
 )
+
+
+logger = logging.getLogger(__name__)
 
 # The first batch is small so the first balloons reach the client in about
 # two seconds; later batches use the recogniser's normal batch size.
@@ -96,6 +101,7 @@ HARD_EXCLUSION_RULES = frozenset(
         "text_line_fragment",
         "nothing_printed",
         "unsure_revealed",
+        "revealed_residue",
     }
 )
 
@@ -349,12 +355,17 @@ def _detect_section(
     render_region: Callable[[tuple[float, float, float, float], float], Image.Image],
     scope: Mapping[str, float],
     page_size: tuple[int, int],
+    trace: list[dict[str, Any]] | None = None,
 ) -> list[callout_detector.Detection]:
-    """Detections in a section's own render, in page pixels."""
+    """Detections in a section's own render, in page pixels. ``trace``, when
+    given, collects the render and its boxes (the debug dump)."""
 
     x, y, w, h = _section_region(scope, page_size)
     zoom = callout_detector.INPUT_SIZE / max(w, h)
-    found = callout_detector.detect(render_region((x, y, w, h), zoom))
+    render = render_region((x, y, w, h), zoom)
+    found = callout_detector.detect(render)
+    if trace is not None:
+        trace.append({"scope": dict(scope), "region": (x, y, w, h), "zoom": zoom, "render": render, "found": found})
     return [replace(d.scaled(1 / zoom), cx=d.cx / zoom + x, cy=d.cy / zoom + y) for d in found]
 
 
@@ -364,6 +375,7 @@ def _zoomed_detections(
     page_layout: Any,
     scope_bbox: Mapping[str, float] | None,
     stop: threading.Event,
+    trace: list[dict[str, Any]] | None = None,
 ) -> list[callout_detector.Detection]:
     """Every box the section, or each of the page's views, shows zoomed, in
     page pixels. Views left when ``stop`` is set (the scan ended) are skipped."""
@@ -373,12 +385,14 @@ def _zoomed_detections(
     for scope in scopes:
         if stop.is_set():
             break
-        found += _detect_section(render_region, scope, image.size)
+        found += _detect_section(render_region, scope, image.size, trace)
     return found
 
 
 def _hidden_detections(
-    image: Image.Image, found: Sequence[callout_detector.Detection]
+    image: Image.Image,
+    found: Sequence[callout_detector.Detection],
+    trace: list[Image.Image] | None = None,
 ) -> list[callout_detector.Detection]:
     """The page detected again with every box in ``found`` painted white, as
     the viewer's hide mode does: a callout crowded by its boxed neighbours
@@ -390,6 +404,8 @@ def _hidden_detections(
     draw = ImageDraw.Draw(hidden)
     for detection in found:
         draw.polygon(detection.corners(), fill="white")
+    if trace is not None:
+        trace.append(hidden)
     return callout_detector.detect(hidden)
 
 
@@ -430,6 +446,22 @@ def _shared_fraction(box: Mapping[str, float], other: Mapping[str, float]) -> fl
     h = min(box["y"] + box["height"], other["y"] + other["height"]) - max(box["y"], other["y"])
     smaller = min(box["width"] * box["height"], other["width"] * other["height"])
     return max(w, 0.0) * max(h, 0.0) / max(smaller, 1e-9)
+
+
+def _revealed_residue(text: str, box: Mapping[str, float], outcomes: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a box found with every other box whited out read only part of
+    an overlapping box's read: ink that box's edge left behind.
+
+    81810200044: the box of "3-※R137.6 +0.05/0" starts inside its "3"; whited
+    out, half the "3" and the leader stayed, were boxed wide around them and
+    read "3" at 1.0, sharing only 0.21 of that box (the guard there is 0.25).
+    """
+    bare = re.sub(r"\s+", "", text)
+    return bool(bare) and any(
+        _shared_fraction(box, outcome["bbox"]) > 0
+        and bare in re.sub(r"\s+", "", str(outcome.get("text") or ""))
+        for outcome in outcomes
+    )
 
 
 def _view_scopes(image: Image.Image, page_layout: Any) -> list[dict[str, float]]:
@@ -600,6 +632,14 @@ def scan_with_detector(
         if progress_callback is not None:
             progress_callback(**progress)
 
+    # DEBUG_DUMP=1: every stage below, written to its own files.
+    dump = scan_debug.ScanDump()
+    zoom_trace: list[dict[str, Any]] = []
+    hidden_trace: list[Image.Image] = []
+
+    def dump_reads(name: str, since: int) -> None:
+        dump.boxes(name, image, scan_debug.outcomes(candidate_outcomes[since:]))
+
     scope_kind = "page" if scope_bbox is None else "section"
     report(
         stage="detecting",
@@ -642,12 +682,19 @@ def scan_with_detector(
         pending_layout = pool.submit(layout)
         found = [(d, d.scaled(to_page)) for d in callout_detector.detect(detail)]
         page_layout = pending_layout.result()
+    dump.image("page_input", image)
+    if detail is not image:
+        dump.image("detail_input", detail)
+    dump.boxes("page_yolo", image, scan_debug.detections([p for _, p in found]))
     # A section is looked at zoomed; a page, view by view. That runs while
     # the page's own boxes are read, so the first balloons do not wait on it.
     zoom_pool = ThreadPoolExecutor(max_workers=1) if render_region is not None else None
     zoom_stop = threading.Event()
     pending_zoom = (
-        zoom_pool.submit(_zoomed_detections, render_region, image, page_layout, scope_bbox, zoom_stop)
+        zoom_pool.submit(
+            _zoomed_detections, render_region, image, page_layout, scope_bbox, zoom_stop,
+            zoom_trace if dump.active else None,
+        )
         if zoom_pool is not None
         else None
     )
@@ -906,6 +953,20 @@ def scan_with_detector(
                     # stacked pair is a fragment of them ("Ø8" at 0.36):
                     # checked by a person, with what the lines read.
                     fragment = unsure and (lines["lines"] >= 2 or lines["stacked"])
+                    # The box holds several lines and none of them holds what
+                    # the single read found: that read was the lines squashed
+                    # into noise (81810200044: "73", given a Ø, for "Ø110"
+                    # over two lines of words). A clipped neighbour ("a" over
+                    # "0.76") still leaves the value in one of the lines.
+                    read_digits = re.sub(r"\D", "", candidate.text)
+                    unsupported = (
+                        partial
+                        and not better
+                        and lines["lines"] >= 2
+                        and bool(read_digits)
+                        and not any(read_digits in re.sub(r"\D", "", line) for line in texts)
+                    )
+                    fragment = fragment or unsupported
                     if better or fragment:
                         decision = retry_decision if better else PageValueFilterDecision(
                             accepted=False,
@@ -942,6 +1003,14 @@ def scan_with_detector(
                         accepted=False,
                         rule_name="unsure_revealed",
                         reason="A box found only with every other box whited out, not read surely as a value",
+                    )
+                if revealed and decision.accepted and _revealed_residue(
+                    candidate.text, detection.bbox(), candidate_outcomes
+                ):
+                    decision = PageValueFilterDecision(
+                        accepted=False,
+                        rule_name="revealed_residue",
+                        reason="Part of an overlapping callout's read, left at the edge of its whited-out box",
                     )
                 text = candidate.text.strip()
                 state, reason = _state(text, decision)
@@ -1022,6 +1091,7 @@ def scan_with_detector(
 
     try:
         read_values(found)
+        dump_reads("page_reads", 0)
     except BaseException:
         # A cancelled or failed scan stops the zoomed views still to come.
         zoom_stop.set()
@@ -1053,15 +1123,34 @@ def scan_with_detector(
             if not any(_centre_inside(box, other) or _centre_inside(other, box) for other in page_boxes):
                 page_boxes.append(box)
                 added.append((p.scaled(1 / to_page), p))
+        if dump.active:
+            for index, view in enumerate(zoom_trace):
+                dump.boxes(
+                    f"zoom_view_{index + 1:02d}",
+                    view["render"],
+                    scan_debug.detections(view["found"]),
+                    data={"scope": view["scope"], "region": view["region"], "zoom": view["zoom"],
+                          "boxes": scan_debug.detections(view["found"])},
+                )
+            kept = {id(p) for _, p in added}
+            dump.boxes(
+                "zoom_merged",
+                image,
+                [{"bbox": v["region"], "label": f"view {i + 1}"} for i, v in enumerate(zoom_trace)]
+                + scan_debug.detections([p for p in zoomed if id(p) in kept], "eligible")
+                + scan_debug.detections([p for p in zoomed if id(p) not in kept], "dropped"),
+            )
+        reads_from = len(candidate_outcomes)
         added = prepared(added)
         found += added
         read_values(added)
+        dump_reads("zoom_reads", reads_from)
 
     # The page again with every box found so far, zoomed ones included,
     # hidden: a callout crowded by its boxed neighbours can surface once they
     # are gone (crankcase 0.29 beside a zoomed 0.36).
     try:
-        hidden = _hidden_detections(detail, [d for d, _ in found])
+        hidden = _hidden_detections(detail, [d for d, _ in found], hidden_trace if dump.active else None)
     except Exception:  # noqa: BLE001 - the earlier passes already have their boxes
         hidden = []
     revealed = []
@@ -1074,9 +1163,19 @@ def scan_with_detector(
         if not any(_shared_fraction(box, other) > 0.25 for other in page_boxes):
             page_boxes.append(box)
             revealed.append((d, p))
+    if dump.active and hidden_trace:
+        kept = {id(d) for d, _ in revealed}
+        dump.boxes(
+            "hidden_page",
+            hidden_trace[0],
+            scan_debug.detections([d for d in hidden if id(d) in kept], "eligible")
+            + scan_debug.detections([d for d in hidden if id(d) not in kept], "dropped"),
+        )
+    reads_from = len(candidate_outcomes)
     revealed = prepared(revealed)
     found += revealed
     read_values(revealed, revealed=True)
+    dump_reads("hidden_reads", reads_from)
 
     report(
         stage="notes",
@@ -1099,6 +1198,12 @@ def scan_with_detector(
             review_candidates = [r for r in review_candidates if not _centre_inside(r["bbox"], box)]
         regions.append(notes_region)
     notes_pending = False
+    dump.boxes(
+        "notes",
+        image,
+        [{"bbox": p.bbox(), "label": "note box"} for _, p in note_boxes]
+        + [{**r, "state": "eligible"} for r in regions if r.get("category") == "General Note"],
+    )
 
     if read_frames:
         from gdt_pipeline import absorb_frames, attach_adjacent_text, drop_frames_inside_text
@@ -1117,7 +1222,16 @@ def scan_with_detector(
             if _inside_border(frame["bbox"], page_layout.border)
             and (scope_bbox is None or bbox_intersects_scope(frame["bbox"], scope_bbox))
         ]
+        found_frames = frames
         frames = drop_frames_inside_text(frames, [o["bbox"] for o in candidate_outcomes])
+        if dump.active:
+            kept = {id(f) for f in frames}
+            dump.boxes(
+                "gdt_frames",
+                image,
+                [{"bbox": b, "label": "search"} for b, _ in frame_boxes]
+                + [{**f, "state": "frame" if id(f) in kept else "dropped"} for f in found_frames],
+            )
         if frames:
             attach_adjacent_text(
                 frames,
@@ -1126,6 +1240,17 @@ def scan_with_detector(
             regions, review_candidates, _delta = absorb_frames(regions, review_candidates, frames)
 
     result = snapshot()
+    if dump.active:
+        dump.boxes(
+            "final",
+            image,
+            scan_debug.outcomes(
+                [{**r, "state": "eligible"} for r in result["regions"]]
+                + [{**r, "state": "review"} for r in result["review_candidates"]]
+            ),
+            data=result,
+        )
+        logger.info("scan debug dump written to %s", dump.finalize())
     report(
         stage="finalizing",
         message=(

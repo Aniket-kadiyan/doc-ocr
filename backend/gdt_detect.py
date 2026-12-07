@@ -738,7 +738,73 @@ def canonical_template(name: str) -> np.ndarray | None:
     return hit
 
 
-def compare_normalized(norm: np.ndarray, template_name: str) -> float:
+#: A glyph whose strokes are under this fraction of its template's is also
+#: compared thickened to the template's weight, where its position says it is
+#: a symbol (a frame's first cell). 81810200044 draws ⊥ in 1px hairlines:
+#: normalised, its strokes were a third of the template's and the same shape
+#: scored 0.45, under the accept bar (113-M02-292A: a ⊥ 0.43). Everywhere, it
+#: raised the synthetic benchmark's false positives by about 3 points.
+THIN_STROKE_RATIO = 0.5
+
+#: A glyph no thicker than this on its short side is a single hairline.
+HAIRLINE_PX = 2
+
+#: The unthickened score a glyph's best template needs before thickening may
+#: lift it (81810200044's ⊥ 0.45, a runout ↗ 0.49; title-block blobs under 0.35).
+THICK_MIN_SCORE = 0.40
+
+#: A glyph's width:height may differ from its template's by at most this factor.
+PROPORTION_FACTOR = 2.0
+
+_TEMPLATE_ASPECT: dict[str, float] = {}
+
+
+def _proportions_agree(ink: tuple[int, int, int, int], template_name: str) -> bool:
+    """Whether a glyph's ink box is shaped like its template's."""
+    if template_name not in _TEMPLATE_ASPECT:
+        _, box = normalize_glyph(tpl.render(template_name, NORM_PX))
+        _TEMPLATE_ASPECT[template_name] = box[2] / max(box[3], 1) if box else 1.0
+    ratio = (ink[2] / max(ink[3], 1)) / max(_TEMPLATE_ASPECT[template_name], 1e-6)
+    return 1.0 / PROPORTION_FACTOR <= ratio <= PROPORTION_FACTOR
+
+
+def _stroke_width(norm: np.ndarray) -> float:
+    """Mean stroke width of the ink: twice its area over its outline."""
+    ink = (norm > 127).astype(np.uint8)
+    area = float(ink.sum())
+    if area == 0:
+        return 0.0
+    contours, _ = cv2.findContours(ink, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+    outline = sum(cv2.arcLength(c, True) for c in contours)
+    return 2.0 * area / max(outline, 1.0)
+
+
+_STROKE: dict[str, float] = {}
+
+
+def compare_normalized(
+    norm: np.ndarray, template_name: str, *, match_stroke: bool = False
+) -> float:
+    """:func:`_compare_normalized`; with ``match_stroke``, for a glyph drawn
+    much thinner than the template, the better of that and the glyph
+    thickened to its weight: the template's stroke is one font's."""
+    score = _compare_normalized(norm, template_name)
+    if not match_stroke:
+        return score
+    canon = canonical_template(template_name) if cv2 is not None else None
+    if canon is None:
+        return score
+    if template_name not in _STROKE:
+        _STROKE[template_name] = _stroke_width(canon)
+    target, own = _STROKE[template_name], _stroke_width(norm)
+    if own <= 0 or own >= THIN_STROKE_RATIO * target:
+        return score
+    size = max(1, int(round(target - own)))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+    return max(score, _compare_normalized(cv2.dilate(norm, kernel), template_name))
+
+
+def _compare_normalized(norm: np.ndarray, template_name: str) -> float:
     """Agreement between a normalised glyph and a normalised template.
 
     The whole shape and the glyph's *interior* are scored separately and
@@ -823,6 +889,7 @@ def score_candidates(
     *,
     topology: Topology | None = None,
     config: GdtConfig | None = None,
+    match_stroke: bool = False,
 ) -> list[Candidate]:
     """Rank symbols by normalised shape agreement, best first.
 
@@ -837,17 +904,37 @@ def score_candidates(
     penalised out of first place. The shape comparison is the more reliable
     signal of the two, and it is left to speak for itself.
     """
-    norm, _ = normalize_glyph(gray)
+    norm, ink = normalize_glyph(gray)
     if norm is None:
         return []
 
     wanted = set(symbol_ids) if symbol_ids is not None else None
+    scores = {
+        template_name: compare_normalized(norm, template_name)
+        for template_name, sharers in TEMPLATE_SHARERS.items()
+        if any(wanted is None or s in wanted for s in sharers)
+    }
+    # Thickening a hairline glyph is a tie-breaker, never a new answer: only
+    # the template that already ranks first, already near the bar, and drawn
+    # in the glyph's proportions may be lifted. Applied to every template it
+    # made a ⌖ of any rounded blob and a ⊥ of any lone upright line (across
+    # the Docs sheets, "⌖ 1"/"⟂ 1" in title blocks and tables).
+    if match_stroke and scores and ink is not None:
+        top = max(scores, key=scores.get)
+        # And only into a symbol of the glyph's own shape family: a blurred
+        # scanned ◎ (nested rings) ranked ⌖ first and was lifted into a sure
+        # "⌖ 0.1 A". The family is too coarse to score with, not to veto.
+        family_agrees = topology is None or any(
+            s in FAMILY_CANDIDATES.get(topology.family, ()) for s in TEMPLATE_SHARERS[top]
+        )
+        if scores[top] >= THICK_MIN_SCORE and family_agrees and _proportions_agree(ink, top):
+            scores[top] = max(scores[top], compare_normalized(norm, top, match_stroke=True))
     out: list[Candidate] = []
     for template_name, sharers in TEMPLATE_SHARERS.items():
         ids = [s for s in sharers if wanted is None or s in wanted]
-        if not ids:
+        if not ids or template_name not in scores:
             continue
-        raw = compare_normalized(norm, template_name)
+        raw = scores[template_name]
         if raw <= 0:
             continue
         for symbol_id in ids:
@@ -1070,6 +1157,7 @@ def classify_crop(
     transform: Transform = IDENTITY,
     page: int = 1,
     config: GdtConfig | None = None,
+    match_stroke: bool = False,
 ) -> Detection:
     """Name the glyph in one tight crop.
 
@@ -1115,7 +1203,16 @@ def classify_crop(
 
     sets: list[list[Candidate]] = []
 
-    shape_hits = score_candidates(gray, allowed, topology=topo, config=cfg)
+    # A lone hairline (a rule's remnant on a cell's edge, or a thin ⏤) only
+    # becomes a bar when thickened, so its shape says nothing more: the
+    # revision table of 81810200044, read turned, confirmed ⏤ and ⟂ that way.
+    shape_hits = score_candidates(
+        gray,
+        allowed,
+        topology=topo,
+        config=cfg,
+        match_stroke=match_stroke and glyph_px > HAIRLINE_PX,
+    )
     sets.append([c for c in shape_hits if c.score >= cfg.template_min_score])
 
     canonical, ocr_hits = normalize_ocr(ocr_text or "", allowed)

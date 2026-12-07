@@ -63,7 +63,8 @@ export function isOcrReady(): boolean {
 export async function runOCR(
   sourceCanvas: HTMLCanvasElement,
   bbox: BBox,
-  displayScale = 1
+  displayScale = 1,
+  readFrames = false
 ): Promise<OCRResultWithEngine> {
   apiHealth = await checkOcrApiHealth();
 
@@ -73,7 +74,7 @@ export async function runOCR(
     );
   }
 
-  const result = await runPaddleOcr(sourceCanvas, bbox, displayScale);
+  const result = await runPaddleOcr(sourceCanvas, bbox, displayScale, readFrames);
   activeEngine = result.engine ?? "paddleocr";
   return result;
 }

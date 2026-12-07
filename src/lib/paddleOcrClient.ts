@@ -1,5 +1,9 @@
 import type { BBox, OCRResult } from "@/types/annotation";
-import { cropRegion, CROP_PAD_PX } from "@/lib/canvasUtils";
+import {
+  cropRegion,
+  cropRegionWithSurroundings,
+  CROP_PAD_PX,
+} from "@/lib/canvasUtils";
 import { fixEngineeringSymbols } from "@/lib/engineeringSymbols";
 import { getTitleKeywords } from "@/lib/titleKeywords";
 import { isOcrDebugDumpEnabled, isOcrDebugDumpForce } from "@/lib/ocrDebugDump";
@@ -658,7 +662,8 @@ export async function runReferencePoints(
 export async function runPaddleOcr(
   sourceCanvas: HTMLCanvasElement,
   bbox: BBox,
-  displayScale = 1
+  displayScale = 1,
+  readFrames = false
 ): Promise<OCRResult & { engine: OcrEngine }> {
   const url = getOcrApiUrl();
   const crop = cropRegion(sourceCanvas, bbox, displayScale);
@@ -672,6 +677,26 @@ export async function runPaddleOcr(
 
   const form = new FormData();
   form.append("file", blob, "crop.png");
+  // A feature control frame is read from the page around the box: OCR alone
+  // has no ◎ and reads it as "0".
+  if (readFrames) {
+    const surroundings = await new Promise<Blob>((resolve, reject) => {
+      cropRegionWithSurroundings(sourceCanvas, bbox, displayScale).toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Failed to encode crop"))),
+        "image/png"
+      );
+    });
+    form.append("context", surroundings, "context.png");
+    form.append(
+      "drawn_box",
+      [
+        CROP_PAD_PX,
+        CROP_PAD_PX,
+        crop.width - 2 * CROP_PAD_PX,
+        crop.height - 2 * CROP_PAD_PX,
+      ].join(",")
+    );
+  }
 
   const debugDump = isOcrDebugDumpEnabled();
   const debugForce = isOcrDebugDumpForce();
@@ -706,8 +731,10 @@ export async function runPaddleOcr(
 
   const base = data.text ?? "";
   const composed = (data.engine ?? "").includes("compose");
+  // A frame's text comes from the frame parser, symbols and spacing final.
+  const frame = data.engine === "gdt_frame";
   const merged =
-    composed || /^[\s]*Ø/.test(base)
+    frame || composed || /^[\s]*Ø/.test(base)
       ? base
       : mergeSymbolHints(base, data.symbols_detected ?? {});
 
@@ -752,7 +779,7 @@ export async function runPaddleOcr(
   }
 
   return {
-    text: fixEngineeringSymbols(merged),
+    text: frame ? base : fixEngineeringSymbols(merged),
     confidence: data.confidence ?? 0,
     rotation: data.rotation ?? 0,
     orientation: data.orientation ?? "horizontal",

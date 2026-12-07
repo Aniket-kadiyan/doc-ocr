@@ -1137,7 +1137,7 @@ export function DrawingViewer() {
       setIsProcessing(true);
       setSelectionError(null);
       try {
-        const ocrResult = await runOCR(source, bbox, 1);
+        const ocrResult = await runOCR(source, bbox, 1, true);
         if (ocrResult.debugDumpDir) {
           setLastDebugDump(ocrResult.debugDumpDir);
         } else if (ocrResult.debugDumpSkipped) {

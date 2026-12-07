@@ -29,6 +29,30 @@ export function cropRegion(
   return temp;
 }
 
+/**
+ * {@link cropRegion}'s rectangle, pixel for pixel, with the page itself in
+ * the padding instead of white: a frame read needs the rules a drawn box
+ * cuts through.
+ */
+export function cropRegionWithSurroundings(
+  source: HTMLCanvasElement,
+  bbox: BBox,
+  scale = 1
+): HTMLCanvasElement {
+  const temp = cropRegion(source, bbox, scale);
+  const ctx = temp.getContext("2d");
+  if (!ctx) return temp;
+  const x = Math.max(0, Math.round(bbox.x * scale)) - PAD_PX;
+  const y = Math.max(0, Math.round(bbox.y * scale)) - PAD_PX;
+  const sx = Math.max(0, x);
+  const sy = Math.max(0, y);
+  const ex = Math.min(source.width, x + temp.width);
+  const ey = Math.min(source.height, y + temp.height);
+  if (ex <= sx || ey <= sy) return temp;
+  ctx.drawImage(source, sx, sy, ex - sx, ey - sy, sx - x, sy - y, ex - sx, ey - sy);
+  return temp;
+}
+
 export function normalizeBBox(
   start: { x: number; y: number },
   end: { x: number; y: number }

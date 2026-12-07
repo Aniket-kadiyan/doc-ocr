@@ -686,3 +686,18 @@ def test_a_neighbours_glyph_clipped_by_the_box_is_not_a_line_of_the_value(monkey
     result = yolo_scan.scan_with_detector(pipeline, Image.new("RGB", (400, 400), "white"), layout=_LAYOUT)
 
     assert [r["text"] for r in result["regions"]] == ["0.76"]
+
+
+def test_a_revealed_read_that_is_part_of_an_overlapping_read_is_residue():
+    """81810200044: the box of "3-※R137.6 +0.05/0" cut its "3"; with that box
+    whited out the rest of the "3" was boxed and read "3" at 1.0."""
+    from yolo_scan import _revealed_residue
+
+    callout = {"bbox": {"x": 1087, "y": 3295, "width": 274, "height": 88}, "text": "3-※R137.6 +0.05/0"}
+    left_over = {"x": 1004, "y": 3278, "width": 111, "height": 100}
+    assert _revealed_residue("3", left_over, [callout])
+    # crankcase 0.29 touches the 0.36 box it was hidden behind: not residue.
+    beside = {"bbox": {"x": 0, "y": 0, "width": 60, "height": 20}, "text": "0.36"}
+    assert not _revealed_residue("0.29", {"x": 50, "y": 0, "width": 60, "height": 20}, [beside])
+    # The same text far away is not residue either.
+    assert not _revealed_residue("3", {"x": 5000, "y": 5000, "width": 40, "height": 40}, [callout])

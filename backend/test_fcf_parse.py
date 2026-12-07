@@ -674,3 +674,27 @@ def test_a_divider_broken_for_two_rows_still_splits_the_frame() -> None:
     structure = fcf._compartment_structure(binary)
 
     assert [cell[2] for cell in structure.cells] == [50, 123, 44]
+
+
+# --- faint 1px rules: a short frame that fails is read again at 2x -----------
+
+
+def test_frames_with_faint_rules_are_read_again_upscaled():
+    """81810200044 as the app scans it (PDF.js at 250 dpi): a ◎ frame whose
+    divider binarizes broken, and one whose top rule survives into the symbol
+    cell. Both failed at 1x; read again at 2x they are whole frames."""
+    from pathlib import Path
+
+    from PIL import Image
+
+    fixtures = Path(__file__).parent / "benchmarks" / "fixtures" / "frames"
+    for name in ("broken_divider", "rule_in_symbol_cell"):
+        window = Image.open(fixtures / f"pdfjs_81810200044_{name}.png").convert("RGB")
+        frames = fcf.parse_boxes(
+            window,
+            [(60, 60, window.width - 120, window.height - 120)],
+            ocr_fn=lambda image: ("0.05", 0.99),
+            reference_edge=4177,
+        )
+        assert [f.symbol.symbol_id for f in frames] == ["concentricity"], name
+        assert frames[0].tolerance.value == 0.05, name

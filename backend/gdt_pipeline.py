@@ -562,6 +562,11 @@ def analyze_page(
     for page_image, proposals, rotation in (
         (work, upright, 0),
         (work.transpose(Image.Transpose.ROTATE_270) if turned else None, turned, -90),
+        (
+            work.transpose(Image.Transpose.ROTATE_90) if turned else None,
+            _flipped_proposals(turned, work.height, work.width),
+            90,
+        ),
     ):
         if not proposals:
             continue
@@ -588,7 +593,7 @@ def analyze_page(
             continue
         for frame in frames:
             if rotation:
-                _turn_frame_back(frame, work.height)
+                _turn_frame_back(frame, work.height, work.width, rotation)
             frame.bbox = unscale(frame.bbox)
             for cell in frame.compartments:
                 cell.bbox = unscale(cell.bbox)
@@ -818,7 +823,10 @@ def _dedupe_frames(
     from gdt_detect import iou
 
     kept: list[FeatureControlFrame] = []
-    for frame in sorted(frames, key=lambda f: -f.confidence):
+    # A vertical frame is read both ways up; upside down, its datum is the
+    # "symbol" and nothing is identified, so an identified read comes first.
+    identified = lambda f: f.symbol is not None and f.symbol.symbol_id is not None  # noqa: E731
+    for frame in sorted(frames, key=lambda f: (not identified(f), -f.confidence)):
         if any(
             other.page == frame.page and iou(other.bbox, frame.bbox) >= config.merge_iou
             for other in kept
@@ -1090,6 +1098,11 @@ def scan_regions_in_boxes(
     for page_image, proposals, rotation in (
         (work, upright, 0),
         (work.transpose(Image.Transpose.ROTATE_270) if turned else None, turned, -90),
+        (
+            work.transpose(Image.Transpose.ROTATE_90) if turned else None,
+            _flipped_proposals(turned, work.height, work.width),
+            90,
+        ),
     ):
         if not proposals:
             continue
@@ -1105,7 +1118,7 @@ def scan_regions_in_boxes(
             continue
         for frame in read:
             if rotation:
-                _turn_frame_back(frame, work.height)
+                _turn_frame_back(frame, work.height, work.width, rotation)
             if upscale != 1.0:
                 frame.bbox = unscale(frame.bbox)
                 for cell in frame.compartments:
@@ -1172,7 +1185,7 @@ def _frame_scan_regions(all_frames: Sequence[FeatureControlFrame]) -> list[dict[
                 "subtype": name,
                 "label": f"GD&T {name}" if len(frames) == 1 else "GD&T Composite",
                 "orientation": "vertical" if upright is False else "horizontal",
-                "rotation": -90 if upright is False else 0,
+                "rotation": lead.rotation if upright is False else 0,
                 "needs_review": bool(reasons),
                 "recognized": True,
                 "boundary_review": False,
@@ -1194,14 +1207,16 @@ def _frame_scan_regions(all_frames: Sequence[FeatureControlFrame]) -> list[dict[
             }
         )
         if not upright:
-            # Read bottom to top: the frame's own top-left is the box's
-            # bottom-left, and its length runs up the page.
+            # Read bottom to top (-90): the frame's own top-left is the box's
+            # bottom-left, and its length runs up the page. Read top to
+            # bottom (90): it is the box's top-right, and it runs down.
+            down = lead.rotation == 90
             regions[-1]["oriented_box"] = {
-                "x": round(x0, 2),
-                "y": round(y1, 2),
+                "x": round(x1 if down else x0, 2),
+                "y": round(y0 if down else y1, 2),
                 "width": round(y1 - y0, 2),
                 "height": round(x1 - x0, 2),
-                "rotation": -90,
+                "rotation": lead.rotation,
             }
     return regions
 
@@ -1235,16 +1250,52 @@ def _turn_back(
     return (y, height - (x + w), h, w)
 
 
-def _turn_frame_back(frame: FeatureControlFrame, height: float) -> None:
-    """Put a frame read on the turned page back on the page as given."""
-    frame.rotation = -90
-    frame.bbox = _turn_back(frame.bbox, height)
+def _flip(
+    box: tuple[float, float, float, float], width: float, height: float
+) -> tuple[float, float, float, float]:
+    """A box on a page of ``width`` x ``height``, on that page turned half round."""
+    x, y, w, h = box
+    return (width - (x + w), height - (y + h), w, h)
+
+
+def _flipped_proposals(
+    proposals: Sequence[tuple[tuple[float, float, float, float], bool]],
+    width: float,
+    height: float,
+) -> list[tuple[tuple[float, float, float, float], bool]]:
+    """Proposals on the page turned clockwise (``width`` x ``height``), on
+    the page turned anticlockwise: the same rules, read the other way up."""
+    return [(_flip(box, width, height), cut) for box, cut in proposals]
+
+
+def _turn_frame_back(
+    frame: FeatureControlFrame, height: float, width: float, rotation: int = -90
+) -> None:
+    """Put a frame read on the turned page back on the page as given
+    (``width`` x ``height``).
+
+    ``rotation`` -90: read on the page turned clockwise, a frame that runs
+    bottom to top. 90: read on the page turned anticlockwise, one that runs
+    top to bottom; its boxes are first brought onto the clockwise page.
+    81810200044 viewed as printed carries all nine of its frames that way,
+    and read clockwise their "B" was the symbol cell.
+    """
+
+    def back(box: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+        if rotation == 90:
+            box = _flip(box, height, width)
+        return _turn_back(box, height)
+
+    frame.rotation = rotation
+    frame.bbox = back(frame.bbox)
     for cell in frame.compartments:
-        cell.bbox = _turn_back(cell.bbox, height)
+        cell.bbox = back(cell.bbox)
     if frame.symbol is not None:
-        frame.symbol.bbox = _turn_back(frame.symbol.bbox, height)
+        frame.symbol.bbox = back(frame.symbol.bbox)
     if frame.leader_point is not None:
         lx, ly = frame.leader_point
+        if rotation == 90:
+            lx, ly = height - lx, width - ly
         frame.leader_point = (ly, height - lx)
 
 
