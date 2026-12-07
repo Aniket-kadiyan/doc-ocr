@@ -267,6 +267,49 @@ MAX_RULE_PX = 12
 #: is a table's header line or a pair of dimension lines.
 FRAME_MIN_HEIGHT_FRAC = 0.012
 
+#: A frame shorter than this that fails to read is read again from a crop
+#: upscaled to it, at most twice. 81810200044 rendered by PDF.js (the app's
+#: scan image) draws its rules about 1px wide and faint on 50px frames:
+#: binarized, a divider broke past the gap bridge (two cells merged, frame
+#: rejected) and a top rule survived erase_rules into the symbol cell (◎
+#: scored 0.14). Read at 2x, all nine frames read, as on pdfium's render.
+#: Only a failed read is retried: read at 2x every time, the "0" of a plain
+#: "0.5" passed for a ⌀ zone marker on the synthetic frames. And a retry
+#: counts only as a whole frame — a confirmed symbol and a tolerance with a
+#: number: at 2x the synthetic sheets' 13-17px glyph boxes, rejected at 1x,
+#: read as a confident ⌖ and ⊥ with nothing beside them. Size cannot tell
+#: those apart: 81810200044's real frames are 1.0x the minimum frame height.
+FRAME_READ_MIN_PX = 100
+FRAME_READ_MAX_UPSCALE = 2.0
+
+
+def _frame_read_crops(
+    image: Image.Image, box: tuple[float, float, float, float]
+) -> list[tuple[Image.Image, float]]:
+    """``box`` cut from ``image``, then, when short, upscaled: the reads to
+    try in order, each with its factor."""
+    x, y, w, h = box
+    crop = image.crop((int(x), int(y), int(x + w), int(y + h)))
+    factor = min(FRAME_READ_MAX_UPSCALE, FRAME_READ_MIN_PX / max(crop.height, 1))
+    if factor <= 1.05:
+        return [(crop, 1.0)]
+    upscaled = crop.resize(
+        (round(crop.width * factor), round(crop.height * factor)),
+        Image.Resampling.LANCZOS,
+    )
+    return [(crop, 1.0), (upscaled, factor)]
+
+
+def _whole_frame(frame: "FeatureControlFrame") -> bool:
+    """A confirmed characteristic and a tolerance with a number."""
+    return (
+        frame.symbol is not None
+        and frame.symbol.status == STATUS_CONFIRMED
+        and frame.tolerance.state == PRESENT
+        and frame.tolerance.value is not None
+    )
+
+
 #: Fraction of a candidate's height a column of ink must cover at each end
 #: for the box to have sides. Coverage, not continuity: a scanned side rule
 #: loses rows to its corners and to JPEG ringing and is still a side.
@@ -436,9 +479,8 @@ def find_frames_in(
     min_height = max(cfg.frame_min_height_px, int(edge * FRAME_MIN_HEIGHT_FRAC))
     horiz = _line_mask(binary, True, rule_len)
     # Bridge the small breaks a scanned rule carries, so it stays one rule.
-    horiz = cv2.morphologyEx(
-        horiz, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 1))
-    )
+    bridge = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 1))
+    horiz = cv2.morphologyEx(horiz, cv2.MORPH_CLOSE, bridge)
     # On a page a frame is a small thing; on a crop handed in alone it may be
     # most of the image. The ceiling only bounds how far apart two rules may
     # be and still be tried as a pair — the compartment and aspect gates do
@@ -465,12 +507,42 @@ def find_frames_in(
     thicknesses = sorted(r[3] for r in rules)
     typical = thicknesses[len(thicknesses) // 2] if thicknesses else 1
     gap = max(MAX_RULE_PX, 3 * typical)
-    strong = _frame_segments(binary, rules, min_height, max_height, gap, config=cfg)
+    strong = _frame_segments(
+        binary,
+        rules,
+        min_height,
+        max_height,
+        gap,
+        config=cfg,
+        bridged=cv2.morphologyEx(binary, cv2.MORPH_CLOSE, bridge),
+    )
     merged = _merge_segments(strong, gap=gap)
     return [
         transform.apply((float(x), float(y), float(bw), float(bh)))
         for x, y, bw, bh in merged
     ]
+
+
+#: How much wider than its shorter rule a frame may grow where both rules
+#: run on through small breaks (81810200044's ⊥ needed 0.18).
+MAX_EXTENT_GROWTH = 0.25
+
+
+def _rules_run_to(
+    bridged: np.ndarray, rows: Sequence[tuple[int, int]], start: int, limit: int
+) -> int:
+    """The last column from ``start`` toward ``limit`` that every rule in
+    ``rows`` ((row, thickness)) still inks, small breaks closed."""
+    step = -1 if limit < start else 1
+    edge = start
+    for col in range(start + step, limit + step, step):
+        if not all(
+            (bridged[max(0, row - thick) : row + thick + 1, col] > 0).any()
+            for row, thick in rows
+        ):
+            break
+        edge = col
+    return edge
 
 
 def _frame_segments(
@@ -481,8 +553,13 @@ def _frame_segments(
     gap: int = MAX_RULE_PX,
     *,
     config: GdtConfig | None = None,
+    bridged: np.ndarray | None = None,
 ) -> list[tuple[int, int, int, int]]:
     """Every pair of rules that encloses one frame segment's worth of structure.
+
+    ``bridged`` is the ink with small horizontal breaks closed: the frame
+    extends as far as both its rules run on through such breaks (see
+    :func:`_rules_run_to`).
 
     ``rules`` are ``(x, extent, row, thickness)`` sorted by row. Returns boxes
     including their rules, one per segment; a composite stack yields one per
@@ -510,6 +587,22 @@ def _frame_segments(
             # The frame's extent is the shorter rule's: the longer one may
             # also be a dimension line the frame was drawn against.
             x0, x1 = (bx, bx + bw) if a_covers_b else (ax, ax + aw)
+            if bridged is not None:
+                # Isolating rules keeps only runs of rule_len, so a rule broken
+                # twice in a short span loses the pieces between the breaks
+                # (81810200044 as printed: 2px breaks under the ⊥ cut the
+                # bottom rule's first 28px and the frame lost its ⊥ cell).
+                # Bridged everywhere, dashed and hatched lines became rules.
+                # The frame runs out to where both rules still run, breaks
+                # closed, but never more than a gap past the longer rule.
+                # Nor by more than a quarter of the frame: on a small render
+                # glyph strokes count as rules, and pairs of them stretched
+                # into frames (the synthetic composite grew four).
+                spare = int((x1 - x0) * MAX_EXTENT_GROWTH)
+                reach0 = max(0, min(ax, bx) - gap, x0 - spare)
+                reach1 = min(binary.shape[1], max(ax + aw, bx + bw) + gap, x1 + spare)
+                x0 = _rules_run_to(bridged, ((arow, at), (brow, bt)), x0, reach0)
+                x1 = _rules_run_to(bridged, ((arow, at), (brow, bt)), x1 - 1, reach1 - 1) + 1
             if x1 - x0 < cfg.frame_min_width_px:
                 continue
             crop = binary[y0:y1, x0:x1]
@@ -1052,7 +1145,7 @@ _COMPARTMENT_MODIFIERS = (
 
 
 def _find_diameter_zone_visually(
-    cell: Image.Image, *, config: GdtConfig | None = None
+    cell: Image.Image, *, config: GdtConfig | None = None, text: str = ""
 ) -> tuple[float | None, bool]:
     """Look for the ⌀ zone marker in a tolerance compartment, by shape.
 
@@ -1103,11 +1196,32 @@ def _find_diameter_zone_visually(
             # template clears the bar on; every one of ten position frames
             # read without its diametral zone until this was allowed.
             if LEAD_RING_ASPECT[0] <= w / max(h, 1) <= LEAD_RING_ASPECT[1]:
+                # Some fonts draw 0 nearly round too (81810200044's is 21x23:
+                # "⊥ 0.02" read "⊥ Ø0.02"): see _ring_is_a_digit.
+                if _ring_is_a_digit(cell, text, cfg, page_edge):
+                    continue
                 if best is None:
                     best = LEAD_RING_CONFIDENCE
                 continue
             unresolved = True
     return best, unresolved
+
+
+def _ring_is_a_digit(cell: Image.Image, text: str, cfg: GdtConfig, page_edge: int) -> bool:
+    """Whether the ring leading ``cell`` is the 0 of the number OCR read there.
+
+    OCR read "0.xx" and the cell holds no glyph beyond that number's digits
+    (the point is too small to be boxed): nothing is left over for a ⌀. A ⌀
+    OCR dropped leaves one glyph more ("0.30" over four); one OCR read as a
+    zero leaves "00.1", which does not start "0.".
+    """
+    from gdt_detect import find_glyph_boxes
+
+    number = re.search(r"\d+(?:[.,]\d+)?", text or "")
+    if number is None or not re.match(r"0[.,]", number.group()):
+        return False
+    digits = sum(ch.isdigit() for ch in number.group())
+    return len(find_glyph_boxes(cell, config=cfg, page_edge=page_edge)) <= digits
 
 
 #: A ⌀ at the head of a tolerance compartment is a ring about as wide as it
@@ -1468,6 +1582,13 @@ def parse_frame(
     # boxed basic dimension and ruled table row on the sheet is a candidate —
     # and OCR is the expensive step, so a box that opens with no
     # characteristic is turned away before its other compartments are read.
+    # A first cell that cannot hold one glyph is two cells a lost divider
+    # merged (the finder's gate, applied again here): what is in it is not a
+    # symbol, and naming it one stops a read at another scale from mending it.
+    if not (SYMBOL_CELL_ASPECT[0] <= cells[0][2] / max(cells[0][3], 1) <= SYMBOL_CELL_ASPECT[1]):
+        frame.warnings.append("the first compartment is too wide for one symbol")
+        frame.tolerance = Field.unreadable()
+        return frame
     read_cell(0)
     first = frame.compartments[0]
     symbol_crop = cell_crop(*cells[0])
@@ -1492,6 +1613,9 @@ def parse_frame(
         ),
         page=page,
         config=cfg,
+        # Its position says it is a symbol, so a hairline one is compared at
+        # its template's weight (gdt_detect.THIN_STROKE_RATIO).
+        match_stroke=True,
     )
     first.detection = frame.symbol
 
@@ -1553,7 +1677,7 @@ def parse_frame(
         tol_crop = cell_crop(*cells[1])
         modifier_crop = tol_crop
         if not parsed["diameter_zone"]:
-            zone, _ = _find_diameter_zone_visually(tol_crop, config=cfg)
+            zone, _ = _find_diameter_zone_visually(tol_crop, config=cfg, text=tol_cell.text)
             if zone is not None:
                 parsed["diameter_zone"] = True
                 # The ⌀ is a ring too; searched again for modifiers it would
@@ -1791,22 +1915,26 @@ def parse_boxes(
     # belong together rather than one frame with twice the compartments.
     boxes: list[tuple[float, float, float, float]] = []
     for x, y, w, h in detected:
-        crop = image.crop((int(x), int(y), int(x + w), int(y + h)))
-        for bx, by, bw, bh in split_segments(crop):
-            # A band too short to be a frame is a double rule or a table's
-            # header line. Parsed anyway, its sliver of ink classified as
-            # straightness — a horizontal stroke — with real confidence. The
-            # finder's structural gates are applied again here because a
-            # band of a merged box is not the segment the finder judged.
-            if bh < min_height or bw < cfg.frame_min_width_px:
-                continue
-            band = binarize(to_gray(crop.crop((bx, by, bx + bw, by + bh))), clean=False)
-            cells = _compartment_cells(band)
-            if not (FRAME_CELL_COUNT[0] <= len(cells) <= FRAME_CELL_COUNT[1]):
-                continue
-            if not (SYMBOL_CELL_ASPECT[0] <= cells[0][2] / max(bh, 1) <= SYMBOL_CELL_ASPECT[1]):
-                continue
-            boxes.append((x + bx, y + by, float(bw), float(bh)))
+        for crop, k in _frame_read_crops(image, (x, y, w, h)):
+            found = []
+            for bx, by, bw, bh in split_segments(crop):
+                # A band too short to be a frame is a double rule or a table's
+                # header line. Parsed anyway, its sliver of ink classified as
+                # straightness — a horizontal stroke — with real confidence. The
+                # finder's structural gates are applied again here because a
+                # band of a merged box is not the segment the finder judged.
+                if bh < min_height * k or bw < cfg.frame_min_width_px * k:
+                    continue
+                band = binarize(to_gray(crop.crop((bx, by, bx + bw, by + bh))), clean=False)
+                cells = _compartment_cells(band)
+                if not (FRAME_CELL_COUNT[0] <= len(cells) <= FRAME_CELL_COUNT[1]):
+                    continue
+                if not (SYMBOL_CELL_ASPECT[0] <= cells[0][2] / max(bh, 1) <= SYMBOL_CELL_ASPECT[1]):
+                    continue
+                found.append((x + bx / k, y + by / k, bw / k, bh / k))
+            if found:
+                boxes.extend(found)
+                break
 
     groups = group_composite(boxes)
     frames: list[FeatureControlFrame] = []
@@ -1814,36 +1942,60 @@ def parse_boxes(
         composite_id = uuid.uuid4().hex[:12] if len(group) > 1 else None
         for segment_index, box_index in enumerate(group):
             x, y, w, h = boxes[box_index]
-            crop = image.crop((int(x), int(y), int(x + w), int(y + h)))
-            try:
-                frame = parse_frame(
-                    crop,
-                    bbox=transform.apply((x, y, w, h)),
-                    ocr_fn=ocr_fn,
-                    transform=transform,
-                    page=page,
-                    segment_index=segment_index,
-                    composite_id=composite_id,
-                    config=cfg,
-                )
-            except Exception as exc:  # noqa: BLE001 - one bad frame must not
-                # take the page down with it; the brief asks for isolation.
-                frames.append(
-                    FeatureControlFrame(
-                        id=uuid.uuid4().hex[:12],
+            frame = None
+            native_error: Exception | None = None
+            for crop, k in _frame_read_crops(image, (x, y, w, h)):
+                try:
+                    read = parse_frame(
+                        crop,
                         bbox=transform.apply((x, y, w, h)),
+                        ocr_fn=ocr_fn,
+                        transform=transform,
                         page=page,
                         segment_index=segment_index,
                         composite_id=composite_id,
-                        warnings=[f"frame could not be parsed: {exc}"],
+                        config=cfg,
                     )
-                )
-                continue
-            # Kept when its symbol was identified, or when it was left
-            # unresolved with real candidates (see parse_frame).
-            if frame.symbol is None or (
-                frame.symbol.symbol_id is None and not frame.symbol.alternatives
-            ):
+                except Exception as exc:  # noqa: BLE001 - one bad frame must not
+                    # take the page down with it; the brief asks for isolation.
+                    if k == 1.0:
+                        native_error = exc
+                    continue
+                # Kept when its symbol was identified, or when it was left
+                # unresolved with real candidates (see parse_frame); an
+                # unresolved read is kept only when no retry identifies it,
+                # and a retry only as a whole frame (FRAME_READ_MIN_PX).
+                if read.symbol is None:
+                    continue
+                if k != 1.0 and not _whole_frame(read):
+                    continue
+                # Upscaling mends faint rules, not glyphs: a 1x read that split
+                # the frame into the same cells and was only unsure of the
+                # symbol stands ("ballwoon drawing": ↗ "? 0.15 A" became a
+                # confident "⌖ Ø0.15 A" at 2x).
+                if (
+                    k != 1.0
+                    and frame is not None
+                    and len(frame.compartments) == len(read.compartments)
+                ):
+                    continue
+                if read.symbol.symbol_id is not None:
+                    frame = read
+                    break
+                if read.symbol.alternatives and frame is None:
+                    frame = read
+            if frame is None:
+                if native_error is not None:
+                    frames.append(
+                        FeatureControlFrame(
+                            id=uuid.uuid4().hex[:12],
+                            bbox=transform.apply((x, y, w, h)),
+                            page=page,
+                            segment_index=segment_index,
+                            composite_id=composite_id,
+                            warnings=[f"frame could not be parsed: {native_error}"],
+                        )
+                    )
                 continue
             frames.append(frame)
 

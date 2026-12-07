@@ -137,7 +137,7 @@ export interface OCRWordBox {
   confidence: number;
 }
 
-export type OcrEngine = "paddleocr" | "paddleocr+vision" | "paddleocr+compose";
+export type OcrEngine = "paddleocr" | "paddleocr+vision" | "paddleocr+compose" | "gdt_frame";
 
 export interface OCRResult {
   text: string;
