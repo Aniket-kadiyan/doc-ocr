@@ -1,4 +1,4 @@
-"""Convert DWG and DXF drawings to PDF so the viewer can open them.
+"""Convert DWG, DXF and STEP drawings to PDF so the viewer can open them.
 
 Browsers cannot read CAD files, and the rest of the app (viewer, scans,
 checksheets, exports) is built around PDF pages. Rather than teach every
@@ -12,6 +12,13 @@ deliberately not used. DXF is then drawn with ezdxf: one PDF page per
 paper-space layout that has content, or a single page of model space when
 there are none. Everything is drawn black on white, because
 CAD colours such as yellow or cyan are close to invisible on paper and to OCR.
+
+STEP holds a 3D model rather than a drawing, so it is projected into a
+single sheet of first-angle views (front, top, left side and isometric) with
+hidden lines dashed. This uses OpenCascade through its OCP bindings
+(cadquery-ocp: Apache-2.0 bindings over LGPL-2.1 OpenCascade with its linking
+exception). A model carries no dimension callouts, so the page shows only
+geometry.
 """
 
 from __future__ import annotations
@@ -34,6 +41,8 @@ MODEL_SPACE_SHORT_SIDE_MM = 594.0
 MM_PER_INCH = 25.4
 
 BINARY_DXF_SENTINEL = b"AutoCAD Binary DXF\r\n\x1a\x00"
+STEP_SENTINEL = b"ISO-10303-21;"
+STEP_SUFFIXES = {".step": "step", ".stp": "step"}
 
 
 class CadDocumentError(ValueError):
@@ -46,7 +55,7 @@ def detect_cad_format(
     *,
     max_bytes: int = DEFAULT_MAX_CAD_BYTES,
 ) -> str:
-    """Identify a DWG or DXF file from its contents."""
+    """Identify a DWG, DXF or STEP file from its contents."""
 
     if not data:
         raise CadDocumentError("The CAD file is empty")
@@ -59,6 +68,8 @@ def detect_cad_format(
     # Every DWG starts with its version tag, "AC1015" for AutoCAD 2000 etc.
     if data[:4] == b"AC10" or data[:4] == b"AC2." or data[:6] == b"AC1.40":
         actual = "dwg"
+    elif data.lstrip()[: len(STEP_SENTINEL)] == STEP_SENTINEL:
+        actual = "step"
     elif data.startswith(BINARY_DXF_SENTINEL):
         actual = "dxf"
     elif b"SECTION" in data[:4096] and (
@@ -66,9 +77,10 @@ def detect_cad_format(
     ):
         actual = "dxf"
     else:
-        raise CadDocumentError("Only DWG and DXF CAD files are supported")
+        raise CadDocumentError("Only DWG, DXF and STEP CAD files are supported")
 
-    if suffix in {".dwg", ".dxf"} and suffix[1:] != actual:
+    declared = {".dwg": "dwg", ".dxf": "dxf", **STEP_SUFFIXES}.get(suffix)
+    if declared and declared != actual:
         raise CadDocumentError(
             f"The file contents are {actual.upper()}, but its name says {suffix[1:].upper()}"
         )
@@ -225,9 +237,13 @@ def _page_size_inches(layout) -> tuple[float, float]:
 
     extents = bbox.extents(layout, fast=True)
     if extents.has_data and extents.size.x > 0 and extents.size.y > 0:
-        aspect = extents.size.x / extents.size.y
-    else:
-        aspect = MODEL_SPACE_LONG_SIDE_MM / MODEL_SPACE_SHORT_SIDE_MM
+        return _sheet_for_aspect(extents.size.x / extents.size.y)
+    return _sheet_for_aspect(MODEL_SPACE_LONG_SIDE_MM / MODEL_SPACE_SHORT_SIDE_MM)
+
+
+def _sheet_for_aspect(aspect: float) -> tuple[float, float]:
+    """An A1-sized page in inches with the given width/height ratio."""
+
     if aspect >= 1:
         width = MODEL_SPACE_LONG_SIDE_MM
         height = min(MODEL_SPACE_SHORT_SIDE_MM, width / aspect)
@@ -275,6 +291,177 @@ def _render_pdf(doc) -> tuple[bytes, int]:
     return output.getvalue(), len(layouts)
 
 
+# First-angle views as (label, viewing direction, sheet x direction). The
+# direction points from the model towards the viewer; sheet y follows from
+# the two, so every view keeps the model's Z (or the plan's Y) upright.
+STEP_VIEWS = (
+    ("FRONT VIEW", (0, -1, 0), (1, 0, 0)),
+    ("TOP VIEW", (0, 0, 1), (1, 0, 0)),
+    ("LEFT SIDE VIEW", (-1, 0, 0), (0, -1, 0)),
+    ("ISOMETRIC VIEW", (1, -1, 1), (1, 1, 0)),
+)
+STEP_VIEW_GAP = 0.25  # between views, as a share of the largest view side
+
+
+def _read_step(path: Path):
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_Reader
+
+    reader = STEPControl_Reader()
+    if reader.ReadFile(str(path)) != IFSelect_RetDone:
+        raise CadDocumentError("Could not read the STEP file")
+    reader.TransferRoots()
+    shape = reader.OneShape()
+    if shape.IsNull():
+        raise CadDocumentError("The STEP file contains no 3D geometry")
+    return shape
+
+
+def _projected_polylines(shape, compound, deflection: float) -> list[list[tuple[float, float]]]:
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GCPnts import GCPnts_QuasiUniformDeflection
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    polylines = []
+    if compound is None or compound.IsNull():
+        return polylines
+    explorer = TopExp_Explorer(compound, TopAbs_EDGE)
+    while explorer.More():
+        curve = BRepAdaptor_Curve(TopoDS.Edge(explorer.Current()))
+        points = GCPnts_QuasiUniformDeflection(curve, deflection)
+        if points.IsDone() and points.NbPoints() > 1:
+            polylines.append(
+                [
+                    (point.X(), point.Y())
+                    for point in (points.Value(i) for i in range(1, points.NbPoints() + 1))
+                ]
+            )
+        explorer.Next()
+    return polylines
+
+
+def _project_step_views(shape) -> list[tuple[str, list, list]]:
+    """Visible and hidden edges of each view, in sheet coordinates (mm)."""
+
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.HLRAlgo import HLRAlgo_Projector
+    from OCP.HLRBRep import HLRBRep_PolyAlgo, HLRBRep_PolyHLRToShape
+
+    box = Bnd_Box()
+    BRepBndLib.Add_s(shape, box)
+    if box.IsVoid():
+        raise CadDocumentError("The STEP file contains no 3D geometry")
+    low, high = box.CornerMin(), box.CornerMax()
+    size = max(high.X() - low.X(), high.Y() - low.Y(), high.Z() - low.Z(), 1e-6)
+    deflection = size * 2e-4
+    # Hidden lines are removed on a fine mesh. The exact algorithm draws
+    # true curves but took 40-90 s on threaded parts where this takes < 1 s.
+    BRepMesh_IncrementalMesh(shape, size * 5e-4, False, 0.2, True)
+
+    views = []
+    for label, direction, x_direction in STEP_VIEWS:
+        algo = HLRBRep_PolyAlgo(shape)
+        algo.Projector(
+            HLRAlgo_Projector(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(*direction), gp_Dir(*x_direction)))
+        )
+        algo.Update()
+        edges = HLRBRep_PolyHLRToShape()
+        edges.Update(algo)
+        visible = [
+            line
+            for compound in (edges.VCompound(), edges.OutLineVCompound())
+            for line in _projected_polylines(shape, compound, deflection)
+        ]
+        hidden = [
+            line
+            for compound in (edges.HCompound(), edges.OutLineHCompound())
+            for line in _projected_polylines(shape, compound, deflection)
+        ]
+        views.append((label, visible, hidden))
+    if not any(visible for _label, visible, _hidden in views):
+        raise CadDocumentError("The STEP file contains no drawable edges")
+    return views
+
+
+def _bounds(lines) -> tuple[float, float, float, float]:
+    xs = [x for line in lines for x, _y in line]
+    ys = [y for line in lines for _x, y in line]
+    if not xs:
+        return 0.0, 0.0, 0.0, 0.0
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _layout_step_views(views) -> list[tuple[str, list, list]]:
+    """Shift each view into its first-angle place on one sheet.
+
+    The top view sits below the front view and the left side view to its
+    right, sharing the front view's X and Z so features line up across
+    views; the isometric view fills the remaining corner.
+    """
+
+    bounds = [_bounds(visible + hidden) for _label, visible, hidden in views]
+    largest = max(max(b[2] - b[0], b[3] - b[1]) for b in bounds) or 1.0
+    gap = largest * STEP_VIEW_GAP
+    front, top, side, iso = bounds
+    offsets = [
+        (0.0, 0.0),
+        (0.0, (front[1] - gap) - top[3]),
+        ((front[2] + gap) - side[0], 0.0),
+        ((front[2] + gap) - iso[0], (front[1] - gap) - iso[3]),
+    ]
+    return [
+        (
+            label,
+            [[(x + dx, y + dy) for x, y in line] for line in visible],
+            [[(x + dx, y + dy) for x, y in line] for line in hidden],
+        )
+        for (label, visible, hidden), (dx, dy) in zip(views, offsets)
+    ]
+
+
+def _render_step_pdf(shape) -> tuple[bytes, int]:
+    from matplotlib.backends.backend_pdf import PdfPages
+    from matplotlib.collections import LineCollection
+    from matplotlib.figure import Figure
+
+    views = _layout_step_views(_project_step_views(shape))
+    left, bottom, right, top = _bounds(
+        [line for _label, visible, hidden in views for line in visible + hidden]
+    )
+    margin = max(right - left, top - bottom) * 0.06
+    left, bottom, right, top = left - margin, bottom - margin, right + margin, top + margin
+    page_size = _sheet_for_aspect((right - left) / max(top - bottom, 1e-9))
+
+    figure = Figure(figsize=page_size)
+    axes = figure.add_axes((0, 0, 1, 1))
+    axes.set_axis_off()
+    axes.set_xlim(left, right)
+    axes.set_ylim(bottom, top)
+    axes.set_aspect("equal")
+    label_height = margin * 0.3
+    for label, visible, hidden in views:
+        axes.add_collection(LineCollection(hidden, colors="black", linewidths=0.35, linestyles=(0, (4, 2))))
+        axes.add_collection(LineCollection(visible, colors="black", linewidths=0.8))
+        view_left, view_bottom, view_right, _view_top = _bounds(visible + hidden)
+        axes.text(
+            (view_left + view_right) / 2,
+            view_bottom - label_height,
+            label,
+            ha="center",
+            va="top",
+            fontsize=14,
+        )
+    output = io.BytesIO()
+    with PdfPages(output) as pdf:
+        pdf.savefig(figure, facecolor="white")
+    return output.getvalue(), 1
+
+
 def convert_cad_to_pdf(
     data: bytes,
     filename: str = "",
@@ -290,6 +477,14 @@ def convert_cad_to_pdf(
         work_dir = Path(work)
         source = work_dir / f"drawing.{source_format}"
         source.write_bytes(data)
+        if source_format == "step":
+            shape = _read_step(source)
+            try:
+                return _render_step_pdf(shape)
+            except CadDocumentError:
+                raise
+            except Exception as error:  # OpenCascade raises its own exception types
+                raise CadDocumentError(f"Could not draw the STEP model: {error}") from error
         dxf_path = (
             _dwg_to_dxf(
                 source,

@@ -29,6 +29,24 @@ def sample_dxf() -> bytes:
     return stream.getvalue().encode()
 
 
+def sample_step() -> bytes:
+    """A block with a blind hole, written by OpenCascade itself."""
+
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+    block = BRepPrimAPI_MakeBox(100, 60, 40).Shape()
+    hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(30, 30, 20), gp_Dir(0, 0, 1)), 10, 30).Shape()
+    writer = STEPControl_Writer()
+    writer.Transfer(BRepAlgoAPI_Cut(block, hole).Shape(), STEPControl_AsIs)
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work) / "block.step"
+        writer.Write(str(path))
+        return path.read_bytes()
+
+
 def page_count(pdf: bytes) -> int:
     return len(pdfium.PdfDocument(pdf))
 
@@ -37,6 +55,8 @@ class DetectCadFormatTest(unittest.TestCase):
     def test_identifies_dwg_and_dxf_by_content(self):
         self.assertEqual(detect_cad_format(b"AC1032" + b"\0" * 32, "a.dwg"), "dwg")
         self.assertEqual(detect_cad_format(sample_dxf(), "a.dxf"), "dxf")
+        self.assertEqual(detect_cad_format(b"ISO-10303-21;\nHEADER;", "a.stp"), "step")
+        self.assertEqual(detect_cad_format(b"ISO-10303-21;\nHEADER;", "a.STEP"), "step")
 
     def test_enforces_the_configured_size_limit(self):
         with self.assertRaisesRegex(CadDocumentError, "1 MB limit"):
@@ -49,7 +69,11 @@ class DetectCadFormatTest(unittest.TestCase):
     def test_rejects_mislabelled_and_unknown_files(self):
         with self.assertRaisesRegex(CadDocumentError, "contents are DWG"):
             detect_cad_format(b"AC1015" + b"\0" * 32, "a.dxf")
-        with self.assertRaisesRegex(CadDocumentError, "Only DWG and DXF"):
+        with self.assertRaisesRegex(CadDocumentError, "contents are STEP"):
+            detect_cad_format(b"ISO-10303-21;\nHEADER;", "a.dxf")
+        with self.assertRaisesRegex(CadDocumentError, "contents are DXF"):
+            detect_cad_format(sample_dxf(), "a.step")
+        with self.assertRaisesRegex(CadDocumentError, "Only DWG, DXF and STEP"):
             detect_cad_format(b"%PDF-1.7", "a.dwg")
         with self.assertRaisesRegex(CadDocumentError, "empty"):
             detect_cad_format(b"", "a.dwg")
@@ -164,6 +188,37 @@ class ConvertDwgTest(unittest.TestCase):
             self.assertRaisesRegex(CadDocumentError, "unsupported DWG object"),
         ):
             convert_cad_to_pdf(SAMPLE_DWG, "broken.dwg")
+
+
+class ConvertStepTest(unittest.TestCase):
+    def test_model_becomes_one_page_of_labelled_views(self):
+        pdf, pages = convert_cad_to_pdf(sample_step(), "block.step")
+
+        self.assertEqual((pages, page_count(pdf)), (1, 1))
+        text = pdfium.PdfDocument(pdf)[0].get_textpage().get_text_range()
+        for label in ("FRONT VIEW", "TOP VIEW", "LEFT SIDE VIEW", "ISOMETRIC VIEW"):
+            self.assertIn(label, text)
+
+    def test_hidden_hole_is_dashed_in_front_and_visible_from_above(self):
+        from cad_documents import _project_step_views, _read_step
+
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "block.step"
+            path.write_bytes(sample_step())
+            views = {label: (visible, hidden) for label, visible, hidden in _project_step_views(_read_step(path))}
+
+        def spans_hole(lines):
+            # The hole is x 20..40; every edge of the block lies outside that.
+            return any(all(19 <= x <= 41 for x, _y in line) for line in lines)
+
+        front_visible, front_hidden = views["FRONT VIEW"]
+        self.assertTrue(spans_hole(front_hidden))
+        self.assertFalse(spans_hole(front_visible))
+        self.assertTrue(spans_hole(views["TOP VIEW"][0]))
+
+    def test_unreadable_model_is_a_cad_error(self):
+        with self.assertRaisesRegex(CadDocumentError, "STEP"):
+            convert_cad_to_pdf(b"ISO-10303-21;\nHEADER;\nnot a model", "broken.stp")
 
 
 if __name__ == "__main__":

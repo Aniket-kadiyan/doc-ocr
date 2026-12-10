@@ -5,7 +5,8 @@ export type SourceFileKind =
   | "tiff"
   | "webp"
   | "dwg"
-  | "dxf";
+  | "dxf"
+  | "step";
 
 const EXTENSION_KIND: Record<string, SourceFileKind> = {
   pdf: "pdf",
@@ -17,6 +18,8 @@ const EXTENSION_KIND: Record<string, SourceFileKind> = {
   webp: "webp",
   dwg: "dwg",
   dxf: "dxf",
+  step: "step",
+  stp: "step",
 };
 
 const MIME_KIND: Record<string, SourceFileKind> = {
@@ -31,6 +34,8 @@ const MIME_KIND: Record<string, SourceFileKind> = {
   "application/acad": "dwg",
   "image/vnd.dxf": "dxf",
   "application/dxf": "dxf",
+  "model/step": "step",
+  "application/step": "step",
 };
 
 function bytesEqual(bytes: Uint8Array, offset: number, expected: number[]) {
@@ -61,6 +66,8 @@ function signatureKind(bytes: Uint8Array): SourceFileKind | null {
   if (ascii.startsWith("AutoCAD Binary DXF")) return "dxf";
   // ASCII DXF is group-code/value pairs and begins with "0 / SECTION".
   if (/^\s*0\s*\r?\n\s*SECTION\s*\r?\n/.test(ascii)) return "dxf";
+  // STEP (ISO 10303-21) files open with their standard's number.
+  if (ascii.trimStart().startsWith("ISO-10303-21;")) return "step";
   return null;
 }
 
@@ -78,7 +85,7 @@ export async function detectSourceFileKind(file: File): Promise<SourceFileKind> 
   const actual = signatureKind(head);
   if (!actual) {
     throw new Error(
-      "Unsupported drawing format. Choose a PDF, DWG, DXF, PNG, JPG/JPEG, TIF/TIFF, or WebP file."
+      "Unsupported drawing format. Choose a PDF, DWG, DXF, STEP/STP, PNG, JPG/JPEG, TIF/TIFF, or WebP file."
     );
   }
   const declared = declaredKind(file);
@@ -93,4 +100,4 @@ export async function detectSourceFileKind(file: File): Promise<SourceFileKind> 
 export const isPdfKind = (kind: SourceFileKind) => kind === "pdf";
 export const isTiffKind = (kind: SourceFileKind) => kind === "tiff";
 export const isCadKind = (kind: SourceFileKind) =>
-  kind === "dwg" || kind === "dxf";
+  kind === "dwg" || kind === "dxf" || kind === "step";

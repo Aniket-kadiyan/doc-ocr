@@ -2304,7 +2304,7 @@ export function DrawingViewer() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".pdf,.dwg,.dxf,.png,.jpg,.jpeg,.tif,.tiff,.webp,application/pdf,image/vnd.dwg,image/vnd.dxf,application/dxf,image/png,image/jpeg,image/tiff,image/webp"
+        accept=".pdf,.dwg,.dxf,.step,.stp,.png,.jpg,.jpeg,.tif,.tiff,.webp,application/pdf,image/vnd.dwg,image/vnd.dxf,application/dxf,model/step,image/png,image/jpeg,image/tiff,image/webp"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];

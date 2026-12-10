@@ -1486,6 +1486,22 @@ def text_layer_regions(
             review=sum(1 for region in regions[regions_before:] if region["needs_review"]),
         )
 
+    # Text, but not one dimension in it: the drawing's values are pixels the
+    # text layer cannot see, a scan pasted under a vector sheet frame
+    # (FEM-2212, 44% of the page, below RASTER_PAGE_COVERAGE) or dimensions
+    # exported as outlined strokes (141109234247: 32 title-block glyphs).
+    # Publishing the notes alone would call the sheet done with no values.
+    if not any(region.get("category") != "General Note" for region in regions):
+        return {
+            "usable": False,
+            "page_size": size,
+            "regions": [],
+            "excluded": [],
+            "fonts": sorted(fonts),
+            "raster_coverage": round(coverage, 3),
+            "reason": "no_native_dimensions",
+        }
+
     # Feature control frames. A frame's symbols and modifiers are drawn, not
     # written: the text layer of a profile frame "⌓ | 0.2 Ⓤ" holds only
     # "0.2", which was published as a plain linear dimension. Frames are found

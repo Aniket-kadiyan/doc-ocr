@@ -67,4 +67,16 @@ describe("source drawing format detection", () => {
       detectSourceFileKind(file("AC1015\0\0\0\0\0", "part.dxf"))
     ).rejects.toThrow(/contains DWG data/i);
   });
+
+  it("recognizes STEP models for conversion", async () => {
+    await expect(
+      detectSourceFileKind(file("ISO-10303-21;\nHEADER;\n", "part.stp"))
+    ).resolves.toBe("step");
+    await expect(
+      detectSourceFileKind(file("ISO-10303-21;\nHEADER;\n", "part.STEP"))
+    ).resolves.toBe("step");
+    await expect(
+      detectSourceFileKind(file("ISO-10303-21;\nHEADER;\n", "part.dxf"))
+    ).rejects.toThrow(/contains STEP data/i);
+  });
 });
