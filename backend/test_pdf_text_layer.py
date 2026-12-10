@@ -638,7 +638,8 @@ def test_a_note_in_any_corner_is_published_with_its_box_on_the_page(corner):
     left = 6 if "left" in corner else width - 230
     top = height - 8 if "top" in corner else 8 + 2 * 11
     texts = [(left, top - 11 * i - 8, 9, line) for i, line in enumerate(note)]
-    pdf = _tiny_pdf(texts, media=(0, 0, width, height))
+    # One dimension: a page of notes alone is handed to OCR.
+    pdf = _tiny_pdf(texts + [(421, 300, 10, "25.4")], media=(0, 0, width, height))
 
     result = text_layer_regions(pdf, dpi=108, recover_symbols=False)
     notes = [r for r in result["regions"] if r["category"] == "General Note"]
@@ -654,11 +655,22 @@ def test_a_note_in_any_corner_is_published_with_its_box_on_the_page(corner):
 
 
 def test_note_lines_keep_their_line_boxes_for_audit():
-    pdf = _tiny_pdf([(40, 60, 9, "1. PART TO BE LEAK TESTED."), (40, 49, 9, "2. PART TO BE DRY.")])
+    pdf = _tiny_pdf([(40, 60, 9, "1. PART TO BE LEAK TESTED."), (40, 49, 9, "2. PART TO BE DRY."), (300, 200, 10, "25.4")])
     (note,) = [r for r in text_layer_regions(pdf, dpi=108, recover_symbols=False)["regions"] if r["category"] == "General Note"]
     assert [line["text"] for line in note["lines"]] == ["1. PART TO BE LEAK TESTED.", "2. PART TO BE DRY."]
     assert note["raw_text"] == note["text"]
     assert note["provenance"][0]["engine"] == "pdf-text-layer"
+
+
+def test_a_page_whose_text_holds_no_dimension_is_handed_to_ocr():
+    # FEM-2212: a vector sheet frame and notes over a pasted scan of the
+    # drawing; 141109234247: dimensions exported as strokes. The text layer
+    # sees only notes and labels, and publishing those called the sheet done.
+    pdf = _tiny_pdf([(40, 60, 9, "1. ALL DIMENSIONS ARE IN INCHES."), (40, 300, 10, "SECTION VIEW A-A")])
+    result = text_layer_regions(pdf, dpi=108, recover_symbols=False)
+    assert result["usable"] is False
+    assert result["reason"] == "no_native_dimensions"
+    assert result["regions"] == []
 
 
 def test_labels_are_accounted_for_but_not_ballooned():

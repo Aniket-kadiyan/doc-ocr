@@ -162,7 +162,7 @@ export async function loadImageFile(
     throw new Error("Use the PDF loader for PDF drawings.");
   }
   if (isCadKind(sourceFormat)) {
-    throw new Error("Convert DWG/DXF drawings with openableDrawing first.");
+    throw new Error("Convert DWG/DXF/STEP drawings with openableDrawing first.");
   }
   let rendered: RenderedImagePage;
   if (isTiffKind(sourceFormat)) {
@@ -183,7 +183,7 @@ export async function loadImageFile(
 }
 
 /**
- * The file the viewer should open for a user's selection. DWG and DXF are
+ * The file the viewer should open for a user's selection. DWG, DXF and STEP are
  * converted to PDF by the backend once, here, so the project, its stored
  * blob, scans and exports all see an ordinary PDF drawing.
  */
