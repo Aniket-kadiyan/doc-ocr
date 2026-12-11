@@ -34,7 +34,24 @@ a message saying the converter is missing.
 
 ```sh
 dwg2dxf-acadsharp input.dwg output.dxf
+dwg2dxf-acadsharp input.dxf output.dxf
 ```
+
+The output is always UTF-8 DXF (AutoCAD 2018 format), because older DXF uses
+the drawing's ANSI code page and browsers then show "°" or "Ö" as "?". Hatch
+patterns that would need more than 20,000 dashes (a pattern spread over a
+whole site plan) are widened until they fit, since viewers draw them dash by
+dash and run out of memory; part-drawing hatches are left as they are.
+
+On success it prints two lines for the backend, which the CAD viewer uses:
+
+```
+content-bounds <min x> <min y> <max x> <max y>   # where the drawing is, without far-off strays
+text-height <h>                                   # usual dimension (or text) height
+```
+
+The viewer opens on the content bounds, and scans render the drawing so that
+text of the reported height is about 30 px tall, as on a scanned PDF page.
 
 Exit code 0 means converted (objects ACadSharp does not know are skipped and
 counted on stderr), 1 means the drawing could not be read or written, and 2

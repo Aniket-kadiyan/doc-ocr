@@ -18,6 +18,7 @@ import { normalizeBalloonStyleSelection } from "@/lib/balloonStyle";
 import type { BalloonStyleSelection } from "@/types/balloonStyle";
 import { normalizePageRotations } from "@/lib/pageRotation";
 import type { PageRotations } from "@/types/pageRotation";
+import type { CadFrame } from "@/lib/cadScan";
 
 /**
  * Self-contained project bundle: the source drawing (embedded as a data URL so
@@ -31,7 +32,8 @@ export const PROJECT_VERSION = 6;
 export interface ProjectSource {
   fileName: string;
   mimeType: string;
-  fileType: "pdf" | "image";
+  fileType: "pdf" | "image" | "cad";
+  cadFrame?: CadFrame;
   /** data:<mime>;base64,... — the original bytes, so the bundle is portable. */
   dataUrl: string;
 }
@@ -461,8 +463,13 @@ export function parseProjectBundle(text: string): ProjectBundle {
   if (!Array.isArray(b.annotations)) {
     throw new Error("Project file is missing its annotations.");
   }
+  const frame = b.source.cadFrame;
+  const validFrame = b.source.fileType === "cad" && frame &&
+    [frame.originX, frame.originY, frame.scale, frame.width, frame.height].every(Number.isFinite) &&
+    frame.scale > 0 && frame.width > 0 && frame.height > 0;
   return {
     ...(b as ProjectBundle),
+    source: { ...b.source, cadFrame: validFrame ? frame : undefined },
     version: Number(b.version) || 1,
     scanCandidates: Array.isArray(b.scanCandidates) ? b.scanCandidates : [],
     metadata: normalizeDocumentMetadata(b.metadata),

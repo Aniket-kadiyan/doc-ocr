@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import {
   useCallback,
   useEffect,
@@ -18,6 +19,8 @@ import {
 import type Konva from "konva";
 import { v4 as uuidv4 } from "uuid";
 import { useAnnotationStore } from "@/store/annotationStore";
+import type { CadViewerApi } from "@/components/CadViewer";
+import { cadFitsOnePage, runCadScan, type CadFrame } from "@/lib/cadScan";
 import { useDocumentMetadataStore } from "@/store/documentMetadataStore";
 import { normalizeBBox } from "@/lib/canvasUtils";
 import {
@@ -68,7 +71,7 @@ import {
   PDF_RENDER_SCALE,
   displayRenderScale,
 } from "@/lib/pdfLoader";
-import { detectSourceFileKind, isPdfKind } from "@/lib/sourceFile";
+import { detectSourceFileKind, isCadViewerKind, isPdfKind } from "@/lib/sourceFile";
 import {
   saveAnnotations,
   loadAnnotations,
@@ -79,6 +82,7 @@ import {
   saveProjectReferenceTables,
   saveProjectBalloonStyle,
   saveProjectPageRotations,
+  saveProjectCadFrame,
   getMostRecentProject,
   deleteProject,
 } from "@/lib/db";
@@ -233,6 +237,12 @@ async function readTitleFieldAnnotations(
   }
 }
 
+// three.js and the DXF renderer are only downloaded once a CAD drawing opens.
+const CadViewer = dynamic(
+  () => import("@/components/CadViewer").then((m) => ({ default: m.CadViewer })),
+  { ssr: false }
+);
+
 export function DrawingViewer() {
   const { error: ocrError } = useClientOcr();
   const {
@@ -246,12 +256,26 @@ export function DrawingViewer() {
     setSelection: setBalloonStyleSelection,
   } = useBalloonStyle();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cadFileInputRef = useRef<HTMLInputElement>(null);
+  const cadScanAbortRef = useRef<AbortController | null>(null);
   const loadProjectInputRef = useRef<HTMLInputElement>(null);
   const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   /** Original drawing bytes, kept so a saved project can embed them. */
   const sourceFileRef = useRef<ProjectSource | null>(null);
   // The ref feeds scans; this copy is what the toolbar shows.
   const [openFileName, setOpenFileName] = useState<string | null>(null);
+  // A DWG/DXF drawing shown in the CAD viewer instead of as a page image.
+  const [cadFile, setCadFile] = useState<File | null>(null);
+  // Its virtual page as saved with the project (null until first opened).
+  const [cadStoredFrame, setCadStoredFrame] = useState<CadFrame | null>(null);
+  const cadApiRef = useRef<CadViewerApi | null>(null);
+  // The same, as state, for what renders from it (exports).
+  const [cadApi, setCadApi] = useState<CadViewerApi | null>(null);
+  // Set while a drawing is being converted, stored and rendered.
+  const [openingDrawing, setOpeningDrawing] = useState<{
+    fileName: string;
+    converting: boolean;
+  } | null>(null);
   const stageRef = useRef<Konva.Stage>(null);
   const drawingViewportRef = useRef<HTMLDivElement>(null);
   const pendingBalloonFocusRef = useRef<BalloonLocation | null>(null);
@@ -697,9 +721,23 @@ export function DrawingViewer() {
   );
 
   useEffect(() => {
+    if (cadApi) {
+      // Balloons on a CAD drawing are in its virtual page's pixels, so
+      // exports draw them onto that page rendered from the drawing.
+      const { frame } = cadApi;
+      setPageCanvasProvider(async () => {
+        if (!cadFitsOnePage(frame)) {
+          throw new Error(
+            "This CAD drawing is too large to export as one page. Plot the area you need to PDF from your CAD program instead."
+          );
+        }
+        return cadApi.render({ x: 0, y: 0, width: frame.width, height: frame.height }).canvas;
+      });
+      return () => setPageCanvasProvider(null);
+    }
     setPageCanvasProvider(konvaImage ? renderPageCanvas : null);
     return () => setPageCanvasProvider(null);
-  }, [konvaImage, renderPageCanvas, setPageCanvasProvider]);
+  }, [cadApi, konvaImage, renderPageCanvas, setPageCanvasProvider]);
 
   // Expose the current project id so Export can retrieve the original drawing
   // blob and create a durable backend checksheet snapshot.
@@ -728,6 +766,18 @@ export function DrawingViewer() {
       setBalloonFinderOpen(false);
       setRenderedPage(null);
       const sourceKind = await detectSourceFileKind(file);
+      if (isCadViewerKind(sourceKind)) {
+        sourceCanvasRef.current = null;
+        renderedRasterPageRef.current = null;
+        setPdfDoc(null);
+        setRasterFile(null);
+        setKonvaImage(null);
+        setTotalPages(1);
+        setCurrentPage(1);
+        setCadFile(file);
+        return;
+      }
+      setCadFile(null);
       if (isPdfKind(sourceKind)) {
         const doc = await loadPdfDocument(file);
         renderedRasterPageRef.current = null;
@@ -763,6 +813,7 @@ export function DrawingViewer() {
   const restoreLastProject = useCallback(async () => {
     const recent = await getMostRecentProject();
     if (!recent?.fileBlob) return;
+    setOpeningDrawing({ fileName: recent.fileName, converting: false });
     const file = new File([recent.fileBlob], recent.fileName, {
       type: recent.mimeType ?? recent.fileBlob.type,
     });
@@ -770,6 +821,7 @@ export function DrawingViewer() {
       recent.balloonStyle ?? DEFAULT_BALLOON_STYLE_SELECTION
     );
     setProjectId(recent.id);
+    setCadStoredFrame(recent.cadFrame ?? null);
     setProjectName(recent.name.replace(/\.[^.]+$/, ""));
     setDocumentMetadata(recent.metadata);
     const rotations = normalizePageRotations(recent.pageRotations);
@@ -806,15 +858,30 @@ export function DrawingViewer() {
   useEffect(() => {
     if (restoredRef.current) return;
     restoredRef.current = true;
-    void restoreLastProject();
+    void restoreLastProject().finally(() => setOpeningDrawing(null));
   }, [restoreLastProject]);
 
-  const handleFile = async (selected: File) => {
-    const file = await openableDrawing(selected);
+  const openDrawing = async (selected: File, nativeCad = false) => {
+    // Detection fails for unsupported files; handleFile reports that itself.
+    const kind = await detectSourceFileKind(selected).catch(() => null);
+    setOpeningDrawing({
+      fileName: selected.name,
+      converting: kind === "step" || (!nativeCad && kind !== null && isCadViewerKind(kind)),
+    });
+    try {
+      await handleFile(selected, nativeCad);
+    } finally {
+      setOpeningDrawing(null);
+    }
+  };
+
+  const handleFile = async (selected: File, nativeCad: boolean) => {
+    const file = await openableDrawing(selected, nativeCad);
     const sourceKind = await detectSourceFileKind(file);
     // A new drawing is a new project — fresh id, no stale annotations.
     const id = uuidv4();
     setProjectId(id);
+    setCadStoredFrame(null);
     setPageRotations({});
     setBalloonStyleSelection(DEFAULT_BALLOON_STYLE_SELECTION);
     setAnnotations([]);
@@ -835,7 +902,11 @@ export function DrawingViewer() {
     setScanSummary(null);
     setProjectName(file.name.replace(/\.[^.]+$/, ""));
     setOpenFileName(file.name);
-    const fileType = isPdfKind(sourceKind) ? "pdf" : "image";
+    const fileType = isPdfKind(sourceKind)
+      ? "pdf"
+      : isCadViewerKind(sourceKind)
+        ? "cad"
+        : "image";
     sourceFileRef.current = {
       fileName: file.name,
       mimeType: file.type,
@@ -871,7 +942,7 @@ export function DrawingViewer() {
     const base = projectName.replace(/\s+/g, "_").toLowerCase() || "drawing";
     const json = buildProjectBundle({
       projectName,
-      source,
+      source: { ...source, cadFrame: cadStoredFrame ?? undefined },
       annotations,
       scanCandidates,
       metadata,
@@ -891,6 +962,8 @@ export function DrawingViewer() {
     setBalloonFinderOpen(false);
     setRenderedPage(null);
     setKonvaImage(null);
+    setCadFile(null);
+    setCadStoredFrame(null);
     setPdfDoc(null);
     setRasterFile(null);
     renderedRasterPageRef.current = null;
@@ -939,6 +1012,7 @@ export function DrawingViewer() {
       const id = uuidv4();
       setBalloonStyleSelection(bundle.balloonStyle);
       setProjectId(id);
+      setCadStoredFrame(bundle.source.cadFrame ?? null);
       sourceFileRef.current = bundle.source;
       setOpenFileName(bundle.source.fileName);
       setProjectName(bundle.projectName);
@@ -977,6 +1051,7 @@ export function DrawingViewer() {
         referenceTables: bundle.referenceTables,
         balloonStyle: bundle.balloonStyle,
         pageRotations: bundle.pageRotations,
+        cadFrame: bundle.source.cadFrame,
         updatedAt: Date.now(),
       });
       await Promise.all([
@@ -1053,6 +1128,10 @@ export function DrawingViewer() {
 
     setSelectedId(location.kind === "saved" ? location.id : null);
     setSelectedScanCandidateId(location.kind === "review" ? location.id : null);
+    if (cadApiRef.current) {
+      cadApiRef.current.center(location.box);
+      return null;
+    }
     if (location.page === currentPage && renderedPage === currentPage) {
       pendingBalloonFocusRef.current = null;
       centerBalloon(location.box);
@@ -1070,6 +1149,23 @@ export function DrawingViewer() {
       setEditingValueId(id);
     },
     [handleSelect, setEditingValueId]
+  );
+
+  // The CAD viewer has opened (or closed) its drawing. A project's virtual
+  // page is fixed the first time, so its balloons never move afterwards.
+  const handleCadReady = useCallback(
+    (api: CadViewerApi | null) => {
+      cadApiRef.current = api;
+      setCadApi(api);
+      if (!api || cadStoredFrame) return;
+      setCadStoredFrame(api.frame);
+      void saveProjectCadFrame(projectIdRef.current, api.frame).catch(() => {
+        setSelectionError((current) =>
+          current ?? "The CAD drawing's balloon positions could not be saved locally."
+        );
+      });
+    },
+    [cadStoredFrame]
   );
 
   // Clear the local selection with the deleted value so the remaining balloons
@@ -1260,15 +1356,31 @@ export function DrawingViewer() {
         setSelectionError("The selected scan section is too small.");
         return { status: "failed" };
       }
-      const source = sourceCanvasRef.current;
-      if (!source) {
-        setSelectionError("No drawing is available to scan.");
+      // A CAD drawing that fits one page is rendered as that page and then
+      // scanned exactly like an image; a larger one is scanned in tiles.
+      const cadApi = cadFile ? cadApiRef.current : null;
+      const cadTiled = cadApi !== null && !cadFitsOnePage(cadApi.frame);
+      options.timing?.step("render");
+      const source =
+        cadApi && !cadTiled
+          ? cadApi.render({
+              x: 0,
+              y: 0,
+              width: cadApi.frame.width,
+              height: cadApi.frame.height,
+            }).canvas
+          : sourceCanvasRef.current;
+      if (!source && !cadTiled) {
+        setSelectionError(
+          cadFile
+            ? "The CAD drawing is still opening. Scan again once it is shown."
+            : "No drawing is available to scan."
+        );
         return { status: "failed" };
       }
 
       // Scan a higher-resolution PDF render when available. Raster drawings
       // use their original pixels; a non-current TIFF page is decoded here.
-      options.timing?.step("render");
       let scanCanvas = source;
       let scanScale = 1;
       if (pdfDoc) {
@@ -1367,47 +1479,63 @@ export function DrawingViewer() {
             // The rendered page still provides a complete OCR fallback.
           }
         }
-        const scanResult = await runAutoBalloonScan({
-          timing: options.timing,
-          sourceCanvas: scanCanvas,
-          sourcePdf,
-          pdfRenderScale: PDF_RENDER_SCALE * scanScale,
-          bbox,
-          page: scanPage,
-          scopeKind,
-          displayScale: scanScale,
-          existingValueBoxes: useAnnotationStore
-            .getState()
-            .annotations.filter(
-              (annotation) =>
-                annotation.kind !== "label" && annotation.page === scanPage
-            )
-            .map((annotation) => annotation.bbox),
-          hiddenValueBoxes: useAnnotationStore
-            .getState()
-            .annotations.filter(
-              (annotation) =>
-                annotation.hidden &&
-                annotation.kind !== "label" &&
-                annotation.page === scanPage
-            )
-            .map((annotation) => annotation.bbox),
-          onProgress: (progress) => {
-            const displayedProgress = sectionLabel
-              ? {
+        const existingValueBoxes = useAnnotationStore
+          .getState()
+          .annotations.filter(
+            (annotation) =>
+              annotation.kind !== "label" && annotation.page === scanPage
+          )
+          .map((annotation) => annotation.bbox);
+        const hiddenValueBoxes = useAnnotationStore
+          .getState()
+          .annotations.filter(
+            (annotation) =>
+              annotation.hidden &&
+              annotation.kind !== "label" &&
+              annotation.page === scanPage
+          )
+          .map((annotation) => annotation.bbox);
+        const onProgress = (progress: ScanProgress) => {
+          const displayedProgress = sectionLabel
+            ? {
                 ...progress,
                 message: sectionLabel + " · " + progress.message,
                 operationLabel: progress.operationLabel
                   ? sectionLabel + " · " + progress.operationLabel
                   : sectionLabel,
               }
-              : progress;
-            setScanProgress(displayedProgress);
-            if (SCAN_DEBUG_OVERLAY_ENABLED && progress.overlay) {
-              setScanOverlay(progress.overlay);
-            }
-          },
-        });
+            : progress;
+          setScanProgress(displayedProgress);
+          if (SCAN_DEBUG_OVERLAY_ENABLED && progress.overlay) {
+            setScanOverlay(progress.overlay);
+          }
+        };
+        const scanResult =
+          cadTiled && cadApi
+            ? await runCadScan({
+                scope: bbox,
+                signal: cadScanAbortRef.current?.signal,
+                render: cadApi.render,
+                scanTile: runAutoBalloonScan,
+                existingValueBoxes,
+                hiddenValueBoxes,
+                onProgress,
+                timing: options.timing,
+              })
+            : await runAutoBalloonScan({
+                // Only a tiled CAD scan has no page canvas.
+                sourceCanvas: scanCanvas as HTMLCanvasElement,
+                sourcePdf,
+                pdfRenderScale: PDF_RENDER_SCALE * scanScale,
+                bbox,
+                page: scanPage,
+                scopeKind,
+                displayScale: scanScale,
+                existingValueBoxes,
+                hiddenValueBoxes,
+                onProgress,
+                timing: options.timing,
+              });
         if (projectIdRef.current !== projectAtStart) {
           throw new Error(
             "The drawing changed while the scan was running. No balloons were added."
@@ -1527,7 +1655,7 @@ export function DrawingViewer() {
         // sheet, so which fields turn up must not depend on the section being
         // scanned. Fields already present are skipped, so running more than one
         // section — or re-scanning — never duplicates them.
-        if (scopeKind === "page") {
+        if (scopeKind === "page" && source) {
           options.timing?.step("title");
           newAnnotations.push(
             ...(await readTitleFieldAnnotations(
@@ -1617,10 +1745,15 @@ export function DrawingViewer() {
       pageRotations,
       pdfDoc,
       rasterFile,
+      cadFile,
     ]
   );
 
   const stopActiveScan = useCallback(async () => {
+    if (cadScanAbortRef.current) {
+      cadScanAbortRef.current.abort();
+      return;
+    }
     const active = scanProgress;
     if (
       !active?.jobId ||
@@ -1995,9 +2128,19 @@ export function DrawingViewer() {
   ]);
 
   const scanWholePage = useCallback(async () => {
+    const cadApi = cadFile ? cadApiRef.current : null;
     const source = sourceCanvasRef.current;
-    if (!source) return;
-    const timing = new ScanTiming("page");
+    if (!source && !cadApi) return;
+    // A CAD drawing that fits one page is scanned whole, as a page; a larger
+    // one (a site plan) is scanned where it is zoomed to on screen.
+    const cadWhole = cadApi !== null && cadFitsOnePage(cadApi.frame);
+    const scope = cadApi
+      ? cadWhole
+        ? { x: 0, y: 0, width: cadApi.frame.width, height: cadApi.frame.height }
+        : cadApi.visibleRect()
+      : { x: 0, y: 0, width: source!.width, height: source!.height };
+    const timing = new ScanTiming(cadApi && !cadWhole ? "sections" : "page");
+    cadScanAbortRef.current = cadApi && !cadWhole ? new AbortController() : null;
     setSelectedScanSections([]);
     setSelectedReferenceSymbol(null);
     setActiveMetadataField(null);
@@ -2006,20 +2149,23 @@ export function DrawingViewer() {
     setIsProcessing(true);
     try {
       const outcome = await runAutoBalloon(
-        { x: 0, y: 0, width: source.width, height: source.height },
-        "page",
+        scope,
+        cadApi && !cadWhole ? "section" : "page",
         currentPage,
         { manageProcessing: false, timing }
       );
       timing.finish(outcome.status);
-      if (outcome.status === "succeeded") {
+      // Reference points are read from a page canvas, which CAD has not.
+      if (outcome.status === "succeeded" && !cadApi) {
         await runAutomaticReferencePass([currentPage]);
       }
     } finally {
+      cadScanAbortRef.current = null;
       timing.finish("failed");
       setIsProcessing(false);
     }
   }, [
+    cadFile,
     currentPage,
     runAutoBalloon,
     runAutomaticReferencePass,
@@ -2369,7 +2515,27 @@ export function DrawingViewer() {
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) {
-            void handleFile(f).catch((reason) => {
+            void openDrawing(f).catch((reason) => {
+              setSelectionError(
+                reason instanceof Error
+                  ? reason.message
+                  : "Could not open the selected drawing."
+              );
+            });
+          }
+          e.target.value = "";
+        }}
+      />
+
+      <input
+        ref={cadFileInputRef}
+        type="file"
+        accept=".dwg,.dxf,image/vnd.dwg,image/vnd.dxf,application/dxf"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            void openDrawing(f, true).catch((reason) => {
               setSelectionError(
                 reason instanceof Error
                   ? reason.message
@@ -2483,7 +2649,7 @@ export function DrawingViewer() {
         hasReviewBalloons={hasReviewBalloons}
         hasBalloons={hasOkBalloons || hasReviewBalloons}
         canFindBalloon={
-          renderedPage !== null &&
+          (renderedPage !== null || cadApi !== null) &&
           (hasOkBalloons || hasReviewBalloons) &&
           !drawingActive &&
           !isProcessing &&
@@ -2516,17 +2682,36 @@ export function DrawingViewer() {
         }
         onRotatePage={requestCurrentPageRotation}
         onUpload={() => fileInputRef.current?.click()}
+        onUploadCad={() => cadFileInputRef.current?.click()}
         onSaveProject={handleSaveProject}
         onLoadProject={() => loadProjectInputRef.current?.click()}
         onRemoveDrawing={() => void handleRemoveDrawing()}
         canSaveProject={konvaImage !== null}
+        isCadDrawingOpen={cadFile !== null}
         referenceTables={referenceTables}
         scanCandidates={scanCandidates}
         fileName={openFileName}
       />
 
       <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+          {openingDrawing && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-100 text-center"
+            >
+              <div className="h-8 w-8 animate-spin rounded-full border-[3px] border-[#dce5f2] border-t-[#3573c9]" />
+              <p className="mt-4 text-sm font-medium text-slate-700">
+                Opening {openingDrawing.fileName}…
+              </p>
+              {openingDrawing.converting && (
+                <p className="mt-1 text-xs text-slate-500">
+                  Converting the CAD drawing. Large drawings can take a minute.
+                </p>
+              )}
+            </div>
+          )}
           <div
             ref={drawingViewportRef}
             className="flex-1 overflow-auto p-4"
@@ -2536,7 +2721,20 @@ export function DrawingViewer() {
               }
             }}
           >
-            {!konvaImage ? (
+            {cadFile ? (
+              <CadViewer
+                file={cadFile}
+                storedFrame={cadStoredFrame}
+                annotations={visiblePageAnnotations}
+                selectedId={selectedId}
+                candidates={scanProgress ? [] : visiblePageScanCandidates}
+                selectedCandidateId={selectedScanCandidateId}
+                onOpenCandidate={openScanCandidate}
+                onReady={handleCadReady}
+                onOpenAnnotation={handleOpen}
+                onError={setSelectionError}
+              />
+            ) : !konvaImage ? (
               <div className="flex h-full min-h-[400px] flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-white text-slate-500">
                 <p className="text-lg font-medium">No drawing loaded</p>
                 <p className="mt-2 text-sm">

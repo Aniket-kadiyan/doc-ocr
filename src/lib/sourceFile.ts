@@ -101,3 +101,6 @@ export const isPdfKind = (kind: SourceFileKind) => kind === "pdf";
 export const isTiffKind = (kind: SourceFileKind) => kind === "tiff";
 export const isCadKind = (kind: SourceFileKind) =>
   kind === "dwg" || kind === "dxf" || kind === "step";
+/** DWG and DXF open in the CAD viewer; STEP models are drawn to PDF views. */
+export const isCadViewerKind = (kind: SourceFileKind) =>
+  kind === "dwg" || kind === "dxf";

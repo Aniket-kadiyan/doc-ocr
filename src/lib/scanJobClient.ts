@@ -114,6 +114,7 @@ export interface RunScanJobOptions {
   hiddenValueBoxes?: BBox[];
   onProgress?: (progress: ScanProgress) => void;
   timing?: import("@/lib/scanTiming").ScanTiming;
+  signal?: AbortSignal;
 }
 
 export interface ScanJobResult {
@@ -338,6 +339,7 @@ export async function runScanJob({
   hiddenValueBoxes = [],
   onProgress,
   timing,
+  signal,
 }: RunScanJobOptions): Promise<ScanJobResult> {
   timing?.step("encode");
   const blob = await new Promise<Blob>((resolve, reject) => {
@@ -389,6 +391,7 @@ export async function runScanJob({
   const createUrl = query
     ? `${baseUrl}/ocr/scan-jobs?${query}`
     : `${baseUrl}/ocr/scan-jobs`;
+  if (signal?.aborted) throw new ScanJobCancelledError();
   timing?.step("submit");
   const created = await fetchWithRequestId(
     createUrl,
@@ -409,11 +412,16 @@ export async function runScanJob({
   timing?.step("wait");
   onProgress?.(toProgress(snapshot, displayScale));
 
+  let cancellationSent = false;
   while (
     snapshot.status === "queued" ||
     snapshot.status === "running" ||
     snapshot.status === "cancelling"
   ) {
+    if (signal?.aborted && !cancellationSent && snapshot.status !== "cancelling") {
+      await cancelScanJob(snapshot.job_id);
+      cancellationSent = true;
+    }
     await sleep(POLL_INTERVAL_MS);
     const response = await fetchWithRequestId(
       `${baseUrl}/ocr/scan-jobs/${encodeURIComponent(snapshot.job_id)}`,
@@ -437,7 +445,7 @@ export async function runScanJob({
       { requestId: scanRequestId, operation: "scan.run" }
     );
   }
-  if (snapshot.status === "cancelled") {
+  if (snapshot.status === "cancelled" || signal?.aborted) {
     throw new ScanJobCancelledError(
       snapshot.message || "Auto-balloon scan stopped"
     );

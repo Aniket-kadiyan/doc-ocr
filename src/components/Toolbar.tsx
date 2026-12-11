@@ -53,10 +53,13 @@ interface ToolbarProps {
   onNextPage: () => void;
   onRotatePage: () => void;
   onUpload: () => void;
+  onUploadCad: () => void;
   onSaveProject: () => void;
   onLoadProject: () => void;
   onRemoveDrawing: () => void;
   canSaveProject: boolean;
+  /** A drawing open in the native CAD viewer. */
+  isCadDrawingOpen: boolean;
   referenceTables: readonly PageReferenceTable[];
   scanCandidates: readonly ScanCandidate[];
   fileName: string | null;
@@ -291,10 +294,12 @@ export function Toolbar({
   onPrevPage,
   onNextPage,
   onRotatePage,
+  onUploadCad,
   onSaveProject,
   onLoadProject,
   onRemoveDrawing,
   canSaveProject,
+  isCadDrawingOpen,
   referenceTables,
   scanCandidates,
   fileName,
@@ -550,7 +555,7 @@ export function Toolbar({
             <button
               type="button"
               onClick={onToggleBalloons}
-              disabled={!canSaveProject || !hasBalloons}
+              disabled={!(canSaveProject || isCadDrawingOpen) || !hasBalloons}
               title={
                 balloonsVisible
                   ? "Hide balloons and white out their values"
@@ -705,7 +710,7 @@ export function Toolbar({
               <button
                 type="button"
                 onClick={toggleAllBalloons}
-                disabled={!canSaveProject || !hasBalloons}
+                disabled={!(canSaveProject || isCadDrawingOpen) || !hasBalloons}
                 title={
                   balloonsVisible
                     ? "Hide all balloons and white out their values"
@@ -727,7 +732,7 @@ export function Toolbar({
                 onClick={() =>
                   setVisibilityOpen((current) => !current)
                 }
-                disabled={!canSaveProject || !hasBalloons}
+                disabled={!(canSaveProject || isCadDrawingOpen) || !hasBalloons}
                 aria-haspopup="menu"
                 aria-expanded={visibilityOpen}
                 title="More balloon visibility options"
@@ -930,10 +935,18 @@ export function Toolbar({
             />
 
             <DrawerAction
+              label="Open CAD Viewer"
+              icon="load"
+              expanded={drawerExpanded}
+              disabled={isProcessing}
+              onClick={onUploadCad}
+            />
+
+            <DrawerAction
               label="Save Project"
               icon="save"
               expanded={drawerExpanded}
-              disabled={!canSaveProject || isProcessing}
+              disabled={!(canSaveProject || isCadDrawingOpen) || isProcessing}
               onClick={onSaveProject}
             />
 
@@ -941,7 +954,7 @@ export function Toolbar({
               label="Clear Workspace"
               icon="clear"
               expanded={drawerExpanded}
-              disabled={!canSaveProject || isProcessing}
+              disabled={!(canSaveProject || isCadDrawingOpen) || isProcessing}
               danger
               onClick={onRemoveDrawing}
             />
@@ -961,7 +974,7 @@ export function Toolbar({
                 disabled={
                   isProcessing ||
                   isScanRunning ||
-                  !canSaveProject
+                  !(canSaveProject || isCadDrawingOpen)
                 }
                 onClick={() =>
                   setDetectionOpen((current) => !current)
@@ -981,16 +994,20 @@ export function Toolbar({
                     onClick={runWholePageScan}
                     className="block w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-white"
                   >
-                    Whole Page
+                    {/* A large CAD drawing is scanned where it is zoomed to. */}
+                    {isCadDrawingOpen ? "Scan Drawing" : "Whole Page"}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={selectScanSections}
-                    className="block w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-white"
-                  >
-                    Select Sections
-                  </button>
+                  {/* Sections are drawn on a page image, which CAD has not. */}
+                  {!isCadDrawingOpen && (
+                    <button
+                      type="button"
+                      onClick={selectScanSections}
+                      className="block w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-white"
+                    >
+                      Select Sections
+                    </button>
+                  )}
                 </div>
               )}
             </div>

@@ -3,6 +3,7 @@ import { getOcrApiUrl } from "@/lib/paddleOcrClient";
 import {
   detectSourceFileKind,
   isCadKind,
+  isCadViewerKind,
   isTiffKind,
   type SourceFileKind,
 } from "@/lib/sourceFile";
@@ -118,6 +119,55 @@ async function responseError(response: Response): Promise<string> {
   }
 }
 
+/** Drawing-coordinate box the CAD viewer should open on. */
+export interface CadContentBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+/**
+ * A DWG or DXF drawing as the UTF-8 DXF the CAD viewer reads, converted by
+ * the backend, with the area its content sits in when the backend knows it.
+ */
+export async function cadViewerDrawing(
+  file: File,
+  signal?: AbortSignal
+): Promise<{
+  dxf: Blob;
+  contentBounds: CadContentBounds | null;
+  textHeight: number | null;
+}> {
+  const form = new FormData();
+  form.append("file", file, file.name || "drawing.dwg");
+  const response = await fetchWithRequestId(
+    `${getOcrApiUrl()}/documents/cad-to-dxf`,
+    { method: "POST", body: form, signal },
+    { operation: "document.cad-to-dxf" }
+  );
+  if (!response.ok) {
+    throw apiRequestError(
+      response, await responseError(response), "document.cad-to-dxf"
+    );
+  }
+  const values = (response.headers.get("X-Cad-Content-Bounds") ?? "")
+    .split(",")
+    .map(Number);
+  const contentBounds =
+    values.length === 4 && values.every(Number.isFinite)
+      ? { minX: values[0], minY: values[1], maxX: values[2], maxY: values[3] }
+      : null;
+  const textHeight = Number(response.headers.get("X-Cad-Text-Height"));
+  // Read into memory first: response.blob() fails ("Failed to fetch") on a
+  // 150 MB site plan when Chrome would page the blob to a nearly full disk.
+  return {
+    dxf: new Blob([await response.arrayBuffer()]),
+    contentBounds,
+    textHeight: Number.isFinite(textHeight) && textHeight > 0 ? textHeight : null,
+  };
+}
+
 async function loadTiffPage(
   file: File,
   page: number
@@ -183,12 +233,15 @@ export async function loadImageFile(
 }
 
 /**
- * The file the viewer should open for a user's selection. DWG, DXF and STEP are
- * converted to PDF by the backend once, here, so the project, its stored
- * blob, scans and exports all see an ordinary PDF drawing.
+ * Convert CAD drawings to PDF for the standard drawing workflow.
+ * Native DWG/DXF uploads open through the CAD viewer entry instead.
  */
-export async function openableDrawing(file: File): Promise<File> {
+export async function openableDrawing(file: File, nativeCad = false): Promise<File> {
   const kind = await detectSourceFileKind(file);
+  if (nativeCad) {
+    if (!isCadViewerKind(kind)) throw new Error("The CAD viewer opens DWG and DXF files.");
+    return file;
+  }
   if (!isCadKind(kind)) return file;
 
   const form = new FormData();

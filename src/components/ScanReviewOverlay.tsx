@@ -45,7 +45,7 @@ export function ScanReviewOverlay({
             : "#475569";
 
         return (
-          <Group key={key} opacity={hasSelection && !selected ? 0.15 : 1}>
+          <Group key={key} id={key} opacity={hasSelection && !selected ? 0.15 : 1}>
             <Rect
               x={box.x}
               y={box.y}

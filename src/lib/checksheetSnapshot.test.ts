@@ -83,6 +83,20 @@ describe("checksheet creation snapshot", () => {
     });
   });
 
+  it("refuses CAD drawings, which the checksheet service cannot render", () => {
+    expect(() =>
+      buildChecksheetCreationSnapshot({
+        checksheetName: "Layout inspection",
+        readingColumns: ["Part 1"],
+        annotations: [makeAnnotation()],
+        projectId: project.id,
+        projectName: "Layout",
+        project: { ...project, fileType: "cad", fileName: "layout.dwg" },
+        metadata: { partName: "", documentNumber: "", revisionNumber: "" },
+      })
+    ).toThrow("CAD drawings");
+  });
+
   it("snapshots the per-page drawing rotations", () => {
     const creation = buildChecksheetCreationSnapshot({
       checksheetName: "Rotated bracket",
