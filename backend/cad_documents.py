@@ -30,9 +30,14 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 DEFAULT_MAX_CAD_BYTES = 128 * 1024 * 1024
 DEFAULT_CONVERT_TIMEOUT_SECONDS = 180
+# Entities drawn once every block reference is expanded. Part drawings hold
+# a few thousand (12.5k draws in 6 s); a factory layout held ~920k and ran
+# for over ten minutes and gigabytes of memory without producing a page.
+MAX_DRAWN_ENTITIES = 200_000
 
 # Model space has no paper size, so it is fitted inside an A1 sheet: large
 # enough that small callouts stay legible at the viewer's render scale.
@@ -47,6 +52,18 @@ STEP_SUFFIXES = {".step": "step", ".stp": "step"}
 
 class CadDocumentError(ValueError):
     """A CAD file cannot be identified or converted."""
+
+
+class CadViewerDrawing(NamedTuple):
+    """A drawing as the browser's CAD viewer reads it."""
+
+    dxf: bytes
+    # (min x, min y, max x, max y) of the drawing's content, in drawing units,
+    # leaving out stray objects far away from it.
+    content_bounds: tuple[float, ...] | None
+    # Usual height of its text, in drawing units; scans render at a scale
+    # that makes this legible.
+    text_height: float | None
 
 
 def detect_cad_format(
@@ -142,7 +159,9 @@ def _dwg_to_dxf(
     *,
     converter_path: str | None = None,
     timeout_seconds: int = DEFAULT_CONVERT_TIMEOUT_SECONDS,
-) -> Path:
+) -> tuple[Path, str]:
+    """The converted DXF and what the converter printed."""
+
     converter = _dwg_converter(converter_path)
     if not converter:
         raise CadDocumentError(
@@ -154,7 +173,8 @@ def _dwg_to_dxf(
             "The DWG converter set in DWG2DXF_ACADSHARP on the server does not exist"
         )
 
-    produced = work_dir / f"{dwg_path.stem}.dxf"
+    # A fixed name, so a DXF given to the converter is never overwritten.
+    produced = work_dir / "converted.dxf"
     result = _run(
         [converter, str(dwg_path), str(produced)],
         timeout_seconds=timeout_seconds,
@@ -162,7 +182,20 @@ def _dwg_to_dxf(
     if result.returncode != 0 or not produced.exists() or produced.stat().st_size == 0:
         detail = (result.stderr or result.stdout or "").strip().splitlines()[-1:] or ["no output"]
         raise CadDocumentError(f"Could not convert the DWG file: {detail[0]}")
-    return produced
+    return produced, result.stdout or ""
+
+
+def _reported(converter_output: str, name: str, count: int) -> tuple[float, ...] | None:
+    """Numbers the converter printed on its ``<name> <values...>`` line."""
+
+    for line in converter_output.splitlines():
+        parts = line.split()
+        if len(parts) == count + 1 and parts[0] == name:
+            try:
+                return tuple(float(value) for value in parts[1:])
+            except ValueError:
+                return None
+    return None
 
 
 def _read_dxf(path: Path):
@@ -175,6 +208,33 @@ def _read_dxf(path: Path):
     except (IOError, DXFStructureError) as error:
         raise CadDocumentError(f"Could not read the DXF drawing: {error}") from error
     return doc
+
+
+def _drawn_entity_count(doc) -> int:
+    """Entities in every layout with block references expanded.
+
+    Counted from the block definitions, once each, so this takes milliseconds
+    where expanding the references themselves takes minutes.
+    """
+
+    per_block: dict[str, int] = {}
+
+    def count(entities) -> int:
+        total = 0
+        for entity in entities:
+            total += 1
+            if entity.dxftype() != "INSERT":
+                continue
+            name = entity.dxf.name
+            if name not in per_block:
+                per_block[name] = 0  # a block that inserts itself counts once
+                block = doc.blocks.get(name)
+                per_block[name] = count(block) if block is not None else 0
+            copies = max(1, entity.dxf.get("row_count", 1)) * max(1, entity.dxf.get("column_count", 1))
+            total += copies * per_block[name] + len(entity.attribs)
+        return total
+
+    return sum(count(doc.layouts.get(name)) for name in doc.layout_names_in_taborder())
 
 
 def _viewport_shows_model(viewport, model_extents) -> bool:
@@ -462,6 +522,48 @@ def _render_step_pdf(shape) -> tuple[bytes, int]:
     return output.getvalue(), 1
 
 
+def convert_cad_to_dxf(
+    data: bytes,
+    filename: str = "",
+    *,
+    max_bytes: int = DEFAULT_MAX_CAD_BYTES,
+    timeout_seconds: int = DEFAULT_CONVERT_TIMEOUT_SECONDS,
+    converter_path: str | None = None,
+) -> CadViewerDrawing:
+    """Return a DWG or DXF drawing as DXF for the browser's CAD viewer.
+
+    The converter writes UTF-8 DXF (browsers cannot read the ANSI code pages
+    of older DXF) and widens hatch patterns too dense to draw. A DXF that the
+    converter cannot handle, or that arrives without one installed, is still
+    viewable as it is, without bounds or text height.
+    """
+
+    source_format = detect_cad_format(data, filename, max_bytes=max_bytes)
+    if source_format == "step":
+        raise CadDocumentError("STEP models open as drawn views, not in the CAD viewer")
+    with tempfile.TemporaryDirectory(prefix="cad-") as work:
+        work_dir = Path(work)
+        source = work_dir / f"drawing.{source_format}"
+        source.write_bytes(data)
+        try:
+            produced, output = _dwg_to_dxf(
+                source,
+                work_dir,
+                converter_path=converter_path,
+                timeout_seconds=timeout_seconds,
+            )
+        except CadDocumentError:
+            if source_format == "dxf":
+                return CadViewerDrawing(data, None, None)
+            raise
+        text_height = _reported(output, "text-height", 1)
+        return CadViewerDrawing(
+            produced.read_bytes(),
+            _reported(output, "content-bounds", 4),
+            text_height[0] if text_height else None,
+        )
+
+
 def convert_cad_to_pdf(
     data: bytes,
     filename: str = "",
@@ -491,11 +593,18 @@ def convert_cad_to_pdf(
                 work_dir,
                 converter_path=converter_path,
                 timeout_seconds=timeout_seconds,
-            )
+            )[0]
             if source_format == "dwg"
             else source
         )
         doc = _read_dxf(dxf_path)
+        drawn = _drawn_entity_count(doc)
+        if drawn > MAX_DRAWN_ENTITIES:
+            raise CadDocumentError(
+                f"This drawing is too complex to open here ({drawn:,} entities, "
+                f"the limit is {MAX_DRAWN_ENTITIES:,}). Plot the sheet you need "
+                "to PDF from your CAD program and upload the PDF."
+            )
         try:
             return _render_pdf(doc)
         except CadDocumentError:

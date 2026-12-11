@@ -56,6 +56,9 @@ export function buildChecksheetCreationSnapshot({
   scanCandidates = [],
   balloonStyle,
 }: BuildChecksheetSnapshotArgs): ChecksheetCreationSnapshot {
+  if (project.fileType === "cad") {
+    throw new Error("Checksheets cannot be created from CAD drawings yet.");
+  }
   if (!project.fileBlob) {
     throw new Error(
       "The original drawing is unavailable. Reopen the drawing before creating a checksheet."

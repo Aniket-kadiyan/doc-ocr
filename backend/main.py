@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from auth_routes import require_protected_request, router as auth_router
 from auth_service import AuthenticatedSession
-from cad_documents import CadDocumentError, convert_cad_to_pdf
+from cad_documents import CadDocumentError, convert_cad_to_dxf, convert_cad_to_pdf
 from checksheet_converter import (
     ChecksheetConfigurationError,
     save_checksheet_template,
@@ -183,6 +183,8 @@ _raster_response_headers = [
     "X-Document-Page-Width",
     "X-Document-Page-Height",
     "X-Document-Format",
+    "X-Cad-Content-Bounds",
+    "X-Cad-Text-Height",
     "X-Request-ID",
 ]
 install_unrestricted_cors(app, expose_headers=_raster_response_headers)
@@ -290,6 +292,46 @@ async def cad_document_to_pdf(file: UploadFile = File(...)) -> Response:
         media_type="application/pdf",
         headers={"X-Document-Page-Count": str(page_count)},
     )
+
+
+@app.post("/documents/cad-to-dxf", dependencies=protected_request)
+async def cad_document_to_dxf(file: UploadFile = File(...)) -> Response:
+    """Return a DWG or DXF drawing as UTF-8 DXF for the browser's CAD viewer."""
+
+    max_bytes = runtime_config.cad_max_document_mb * 1024 * 1024
+    data = await file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                "The CAD file is larger than the "
+                f"{runtime_config.cad_max_document_mb} MB limit"
+            ),
+        )
+
+    converter_path = (
+        str(runtime_config.dwg_converter_path)
+        if runtime_config.dwg_converter_path is not None
+        else None
+    )
+    try:
+        drawing = await run_in_threadpool(
+            convert_cad_to_dxf,
+            data,
+            file.filename or "",
+            max_bytes=max_bytes,
+            timeout_seconds=runtime_config.cad_convert_timeout_seconds,
+            converter_path=converter_path,
+        )
+    except CadDocumentError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    headers = {}
+    if drawing.content_bounds:
+        headers["X-Cad-Content-Bounds"] = ",".join(repr(v) for v in drawing.content_bounds)
+    if drawing.text_height:
+        headers["X-Cad-Text-Height"] = repr(drawing.text_height)
+    return Response(content=drawing.dxf, media_type="image/vnd.dxf", headers=headers)
 
 
 def classify_dimension(text: str) -> DimensionType:

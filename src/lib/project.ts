@@ -31,7 +31,7 @@ export const PROJECT_VERSION = 6;
 export interface ProjectSource {
   fileName: string;
   mimeType: string;
-  fileType: "pdf" | "image";
+  fileType: "pdf" | "image" | "cad";
   /** data:<mime>;base64,... — the original bytes, so the bundle is portable. */
   dataUrl: string;
 }

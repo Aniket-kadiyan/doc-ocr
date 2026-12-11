@@ -12,7 +12,13 @@ from unittest import mock
 import ezdxf
 import pypdfium2 as pdfium
 
-from cad_documents import CadDocumentError, _dwg_converter, convert_cad_to_pdf, detect_cad_format
+from cad_documents import (
+    CadDocumentError,
+    _dwg_converter,
+    convert_cad_to_dxf,
+    convert_cad_to_pdf,
+    detect_cad_format,
+)
 
 SAMPLE_DWG = b"AC1032" + b"\0" * 4096
 
@@ -124,6 +130,23 @@ class ConvertCadToPdfTest(unittest.TestCase):
         self.assertAlmostEqual(width, 420 / 25.4 * 72, delta=1)
         self.assertAlmostEqual(height, 297 / 25.4 * 72, delta=1)
 
+    def test_drawing_too_heavy_to_draw_is_refused_before_rendering(self):
+        # Drawn, nested blocks multiply: a factory layout of 27 MB expanded to
+        # ~920k entities and ran for over ten minutes without finishing.
+        doc = ezdxf.new("R2018")
+        block = doc.blocks.new("MACHINE")
+        for i in range(1000):
+            block.add_line((i, 0), (i, 10))
+        for i in range(300):
+            doc.modelspace().add_blockref("MACHINE", (0, i * 20))
+        stream = io.StringIO()
+        doc.write(stream)
+
+        with mock.patch("cad_documents._render_pdf") as render:
+            with self.assertRaisesRegex(CadDocumentError, "too complex.*PDF"):
+                convert_cad_to_pdf(stream.getvalue().encode(), "layout.dxf")
+        render.assert_not_called()
+
     def test_dxf_needs_no_dwg_converter(self):
         with mock.patch("cad_documents._dwg_converter", return_value=None):
             _pdf, pages = convert_cad_to_pdf(sample_dxf(), "part.dxf")
@@ -223,3 +246,88 @@ class ConvertStepTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def hatched_dxf() -> bytes:
+    """A part-sized and a site-sized ANSI31 hatch, in old (R2000) DXF."""
+
+    doc = ezdxf.new("R2000")
+    msp = doc.modelspace()
+    for name, size in (("PART", 100), ("SITE", 100_000)):
+        hatch = msp.add_hatch(dxfattribs={"layer": name})
+        hatch.set_pattern_fill("ANSI31", scale=1)
+        hatch.paths.add_polyline_path([(0, 0), (size, 0), (size, size), (0, size)])
+    stream = io.StringIO()
+    doc.write(stream)
+    return stream.getvalue().encode()
+
+
+class ConvertCadToDxfTest(unittest.TestCase):
+    def converted_by(self, run):
+        return (
+            mock.patch("cad_documents._dwg_converter", return_value="/converter"),
+            mock.patch("cad_documents.Path.is_file", return_value=True),
+            mock.patch("cad_documents._run", side_effect=run),
+        )
+
+    def test_dwg_and_dxf_both_come_back_as_the_converter_wrote_them(self):
+        commands = []
+
+        def fake_run(command, *, timeout_seconds):
+            commands.append(command)
+            Path(command[2]).write_bytes(b"converted")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        patches = self.converted_by(fake_run)
+        with patches[0], patches[1], patches[2]:
+            self.assertEqual(convert_cad_to_dxf(SAMPLE_DWG, "sheet.dwg"), (b"converted", None, None))
+            self.assertEqual(convert_cad_to_dxf(sample_dxf(), "part.dxf"), (b"converted", None, None))
+        # A DXF is rewritten to a new file, never over its own input.
+        self.assertTrue(commands[1][1].endswith(".dxf"))
+        self.assertNotEqual(commands[1][1], commands[1][2])
+
+    def test_dxf_opens_unchanged_without_a_working_converter(self):
+        dxf = sample_dxf()
+        with mock.patch("cad_documents._dwg_converter", return_value=None):
+            self.assertEqual(convert_cad_to_dxf(dxf, "part.dxf"), (dxf, None, None))
+
+        failed = mock.Mock(returncode=1, stdout="", stderr="bad table")
+        patches = self.converted_by(lambda command, *, timeout_seconds: failed)
+        with patches[0], patches[1], patches[2]:
+            self.assertEqual(convert_cad_to_dxf(dxf, "part.dxf"), (dxf, None, None))
+
+    def test_content_bounds_and_text_height_reported_by_the_converter_come_back(self):
+        def fake_run(command, *, timeout_seconds):
+            Path(command[2]).write_bytes(b"converted")
+            return mock.Mock(
+                returncode=0,
+                stdout="content-bounds -1.5 2 300 400.25\ntext-height 17.5\n",
+                stderr="",
+            )
+
+        patches = self.converted_by(fake_run)
+        with patches[0], patches[1], patches[2]:
+            drawing = convert_cad_to_dxf(SAMPLE_DWG, "sheet.dwg")
+        self.assertEqual(drawing.content_bounds, (-1.5, 2.0, 300.0, 400.25))
+        self.assertEqual(drawing.text_height, 17.5)
+
+    def test_dwg_still_needs_the_converter(self):
+        with mock.patch("cad_documents._dwg_converter", return_value=None):
+            with self.assertRaisesRegex(CadDocumentError, "dwg2dxf-acadsharp"):
+                convert_cad_to_dxf(SAMPLE_DWG, "sheet.dwg")
+
+    def test_step_models_are_not_cad_viewer_drawings(self):
+        with self.assertRaisesRegex(CadDocumentError, "STEP"):
+            convert_cad_to_dxf(b"ISO-10303-21;\nHEADER;", "part.stp")
+
+    @unittest.skipUnless(_dwg_converter(), "dwg2dxf-acadsharp is not built on this machine")
+    def test_real_converter_writes_utf8_and_widens_only_site_sized_patterns(self):
+        dxf, bounds, text_height = convert_cad_to_dxf(hatched_dxf(), "plan.dxf")
+        doc = ezdxf.read(io.StringIO(dxf.decode("utf-8")))
+        self.assertEqual(bounds, (0, 0, 100_000, 100_000))
+        self.assertIsNone(text_height)  # the plan has no text
+        self.assertGreaterEqual(doc.dxfversion, "AC1021")  # UTF-8 DXF
+        hatches = {hatch.dxf.layer: hatch for hatch in doc.modelspace().query("HATCH")}
+        self.assertEqual(hatches["PART"].dxf.pattern_scale, 1)
+        # ~44k pattern lines across 100 m; widened until under 20k.
+        self.assertGreater(hatches["SITE"].dxf.pattern_scale, 1)

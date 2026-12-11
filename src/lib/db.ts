@@ -1,6 +1,7 @@
 import Dexie, { type Table } from "dexie";
 import type { Annotation } from "@/types/annotation";
 import type { ScanCandidate } from "@/types/scanCandidate";
+import type { CadFrame } from "@/lib/cadScan";
 import {
   normalizeDocumentMetadata,
   type DocumentMetadata,
@@ -22,7 +23,7 @@ export interface ProjectRecord {
   id: string;
   name: string;
   fileName: string;
-  fileType: "pdf" | "image";
+  fileType: "pdf" | "image" | "cad";
   /** Original drawing bytes, stored so the PDF/image reopens with its annotations. */
   fileBlob?: Blob;
   mimeType?: string;
@@ -34,6 +35,11 @@ export interface ProjectRecord {
   balloonStyle?: BalloonStyleSelection;
   /** Optional for compatibility with projects saved before page rotation. */
   pageRotations?: PageRotations;
+  /**
+   * CAD drawings: the virtual page their balloons are stored in, fixed when
+   * the drawing first opens so later converter versions cannot move them.
+   */
+  cadFrame?: CadFrame;
   updatedAt: number;
 }
 
@@ -181,6 +187,13 @@ export async function saveProjectPageRotations(
     pageRotations: normalizePageRotations(pageRotations),
     updatedAt: Date.now(),
   });
+}
+
+export async function saveProjectCadFrame(
+  projectId: string,
+  cadFrame: CadFrame
+): Promise<void> {
+  await db.projects.update(projectId, { cadFrame, updatedAt: Date.now() });
 }
 
 export async function getProject(
