@@ -60,6 +60,7 @@ from page_layout import analyze_page_layout
 from page_layout_cache import PageLayoutCache
 import run_report
 from scan_jobs import ProgressReporter, ScanJobManager, _ScanJobCancelled
+from scan_timing import ScanSummary, write_summary
 from source_images import SourceImageError, render_source_page
 from text_layer_scan import scan_result_from_text_layer
 from transport_security import resolve_transport_security
@@ -914,6 +915,7 @@ async def create_scan_job(
         # work now inherits background priority, model-pool capacity, queue
         # position, cancellation, and per-user ownership from this job.
         if source_pdf_data is not None:
+            run_report.scan_route("PDF text layer")
             report_progress(
                 stage="text-layer",
                 message="Reading the drawing PDF's native text",
@@ -973,21 +975,25 @@ async def create_scan_job(
 
         # Native PDF text has priority. Classic OCR handles debug dumps and
         # uses the slanted setting for its angled-callout recovery pass.
+        used_yolo = False
         if (
             model_scan_enabled
             and not (req_dump or req_force)
             and not dump_status()["force"]
             and callout_detector.available()
         ):
+            used_yolo = True
+            run_report.scan_route("YOLO + PaddleOCR")
             detail_image = None
             if (
                 source_pdf_data is not None
                 and pdf_render_scale < callout_detector.TRAINING_DPI / 72.0
             ):
                 try:
-                    detail_image = callout_detector.render_pdf_page(
-                        source_pdf_data, page - 1
-                    )
+                    with run_report.trace_span("YOLO detail render"):
+                        detail_image = callout_detector.render_pdf_page(
+                            source_pdf_data, page - 1
+                        )
                 except Exception as error:  # damaged PDF: detect on the upload
                     logger.warning(
                         "Detail render for the callout detector failed",
@@ -1057,6 +1063,9 @@ async def create_scan_job(
             else:
                 logger.info("Model scan complete", extra={"event": "callout_detector_scan_complete"})
                 return _serialize_segment_result(seg)
+        run_report.scan_route(
+            "Classic PaddleOCR (YOLO fallback)" if used_yolo else "Classic PaddleOCR"
+        )
         report_progress(
             stage="layout",
             message="Analysing page tables and processing panels",
@@ -1143,6 +1152,24 @@ def get_scan_job(
     if job is None:
         raise HTTPException(status_code=404, detail="Scan job not found")
     return job
+
+
+@app.post("/ocr/scan-timing", status_code=204)
+def publish_scan_timing(
+    summary: ScanSummary,
+    authenticated: AuthenticatedSession = Depends(require_protected_request),
+) -> Response:
+    manager = _get_scan_job_manager()
+    jobs = []
+    for job_id in dict.fromkeys(summary.job_ids):
+        result = manager.timing_report(str(job_id), authenticated.user.id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Scan job not found")
+        report, details = result
+        metrics = report.timing_snapshot() if report else {"route": "Queued", "wall_ms": None}
+        jobs.append({**details, **metrics})
+    write_summary(summary, jobs)
+    return Response(status_code=204)
 
 
 @app.post(
@@ -1335,6 +1362,8 @@ async def read_title_fields(
     source_pdf: UploadFile | None = File(None),
     page: int = Form(1, ge=1),
     pdf_render_scale: float = Form(1.5),
+    timing_job_id: str = Form(""),
+    authenticated: AuthenticatedSession = Depends(require_protected_request),
 ) -> dict[str, Any]:
     """
     Read the title block of a WHOLE sheet for the configured keywords.
@@ -1348,57 +1377,65 @@ async def read_title_fields(
     if not wanted:
         return {"fields": []}
 
-    fields = None
-    pdf_data = await source_pdf.read() if source_pdf is not None else b""
-    if pdf_data and 0.1 <= pdf_render_scale <= 20:
-        from pdf_text_layer import native_title_fields
+    timing = (
+        _get_scan_job_manager().timing_report(timing_job_id, authenticated.user.id)
+        if timing_job_id else None
+    )
 
-        try:
+    with run_report.title_timing(timing[0] if timing else None):
+        fields = None
+        pdf_data = await source_pdf.read() if source_pdf is not None else b""
+        if pdf_data and 0.1 <= pdf_render_scale <= 20:
+            from pdf_text_layer import native_title_fields
+
+            run_report.scan_route("PDF title fields")
+            try:
+                fields = await run_in_threadpool(
+                    native_title_fields,
+                    pdf_data,
+                    page - 1,
+                    wanted,
+                    dpi=72.0 * pdf_render_scale,
+                )
+            except Exception as error:  # damaged PDF: OCR the rendered page
+                logger.warning(
+                    "Text-layer title fields failed; falling back to OCR",
+                    extra={
+                        "event": "title_fields_text_layer_failed",
+                        **safe_exception_details(error),
+                    },
+                )
+        if fields is None:
+            run_report.scan_route("PaddleOCR title fields")
+            raw = await file.read()
+            image = Image.open(io.BytesIO(raw)).convert("RGB")
             fields = await run_in_threadpool(
-                native_title_fields,
-                pdf_data,
-                page - 1,
+                get_pipeline().title_fields,
+                image,
                 wanted,
-                dpi=72.0 * pdf_render_scale,
             )
-        except Exception as error:  # damaged PDF: OCR the rendered page
-            logger.warning(
-                "Text-layer title fields failed; falling back to OCR",
-                extra={
-                    "event": "title_fields_text_layer_failed",
-                    **safe_exception_details(error),
-                },
-            )
-    if fields is None:
-        raw = await file.read()
-        image = Image.open(io.BytesIO(raw)).convert("RGB")
-        fields = await run_in_threadpool(
-            get_pipeline().title_fields,
-            image,
-            wanted,
-        )
 
-    return {
-        "fields": [
-            {
-                "keyword": f["keyword"],
-                "label": f["label"],
-                "value": f["value"],
-                "confidence": f["confidence"],
-                "bbox": (
-                    {
-                        "x": round(f["bbox"]["x"], 1),
-                        "y": round(f["bbox"]["y"], 1),
-                        "width": round(f["bbox"]["w"], 1),
-                        "height": round(f["bbox"]["h"], 1),
-                    }
-                    if f["bbox"]
-                    else None
-                ),
-            }
-            for f in fields
-        ]
-    }
+        return {
+            "fields": [
+                {
+                    "keyword": f["keyword"],
+                    "label": f["label"],
+                    "value": f["value"],
+                    "confidence": f["confidence"],
+                    "bbox": (
+                        {
+                            "x": round(f["bbox"]["x"], 1),
+                            "y": round(f["bbox"]["y"], 1),
+                            "width": round(f["bbox"]["w"], 1),
+                            "height": round(f["bbox"]["h"], 1),
+                        }
+                        if f["bbox"]
+                        else None
+                    ),
+                }
+                for f in fields
+            ]
+        }
 
 
 @app.post("/training/export-labels", dependencies=protected_request)

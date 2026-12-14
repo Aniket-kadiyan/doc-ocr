@@ -19,11 +19,13 @@ import re
 import statistics
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any, Callable, Mapping, Sequence
 
 from PIL import Image
 
 import callout_detector
+from run_report import trace_span
 from callout_lines import read_callout_lines, text_boxes
 from phi_detector import TOPO_ACCEPT as PHI_TOPOLOGY_ACCEPT, detect_phi_topology
 from feature_classifier import classify_feature
@@ -586,9 +588,14 @@ def scan_with_detector(
                 "hidden_masks": [dict(b) for b in hidden_value_boxes],
             },
         )
+    def build_layout() -> Any:
+        with trace_span("Page layout"):
+            return layout()
+
     with ThreadPoolExecutor(max_workers=1) as pool:
-        pending_layout = pool.submit(layout)
-        found = [(d, d.scaled(to_page)) for d in callout_detector.detect(detail)]
+        pending_layout = pool.submit(copy_context().run, build_layout)
+        with trace_span("YOLO page detection"):
+            found = [(d, d.scaled(to_page)) for d in callout_detector.detect(detail)]
         page_layout = pending_layout.result()
     page_boxes = [p.bbox() for _, p in found]
     frame_boxes: list[tuple[tuple[float, float, float, float], bool]] = []
@@ -655,7 +662,10 @@ def scan_with_detector(
 
     total = 0
 
-    def read_values(values: list[tuple[callout_detector.Detection, callout_detector.Detection]]) -> None:
+    def read_values(
+        values: list[tuple[callout_detector.Detection, callout_detector.Detection]],
+        pass_name: str,
+    ) -> None:
         nonlocal total
         total += len(values)
         batches = [values[:FIRST_BATCH_SIZE]] + [
@@ -675,245 +685,251 @@ def scan_with_detector(
             if not batch:
                 continue
             check_cancelled()
-            cut = [callout_detector.upright_crop(detail, d) for d, _ in batch]
-            views = [_right_way_up(raw, d) for raw, (d, _) in zip(cut, batch)]
-            crops = [crop for crop, _settled in views]
-            reads = pipeline._recognize_page_batch(
-                crops,
-                batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
-            )
-            for (_, detection), read, (crop, settled), raw in zip(batch, reads, views, cut):
-                read_text = str(read.get("text") or "")
-                if european_decimals:
-                    read_text = _DECIMAL_COMMA.sub(".", read_text)
-                read_text = _with_diameter(read_text.strip(), crop)
-                candidate = PageValueCandidate(text=read_text, bbox=detection.bbox())
-                candidates.append(candidate)
-                # Keep the detector's per-candidate filtering in reading order.
-                decision = evaluate_page_value(
-                    candidate,
-                    page_candidates=candidates,
-                    table_masks=table_masks,
-                    page_size=image.size,
+            first = len(candidates) + 1
+            with trace_span(f"{pass_name} batch preparation", first_object=first, object_count=len(batch)):
+                cut = [callout_detector.upright_crop(detail, d) for d, _ in batch]
+                views = [_right_way_up(raw, d) for raw, (d, _) in zip(cut, batch)]
+                crops = [crop for crop, _settled in views]
+            with trace_span(f"{pass_name} batch OCR", first_object=first, object_count=len(batch)):
+                reads = pipeline._recognize_page_batch(
+                    crops,
+                    batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
                 )
-                # The detector boxes blank strips between extension lines
-                # (turned 81810200044: 20 of 46 reviews). A read of nothing
-                # where the text detector finds no text either has nothing
-                # for a person to check; one it finds text in (a note block
-                # read sideways) is still reviewed.
-                if not read_text and not text_boxes(pipeline, crop)[1]:
-                    decision = PageValueFilterDecision(
-                        accepted=False,
-                        rule_name="nothing_printed",
-                        reason="The detector boxed an area with no text printed in it",
+            for number, ((_, detection), read, (crop, settled), raw) in enumerate(
+                zip(batch, reads, views, cut), start=first
+            ):
+                with trace_span(f"{pass_name} object processing", first_object=number, object_count=1):
+                    read_text = str(read.get("text") or "")
+                    if european_decimals:
+                        read_text = _DECIMAL_COMMA.sub(".", read_text)
+                    read_text = _with_diameter(read_text.strip(), crop)
+                    candidate = PageValueCandidate(text=read_text, bbox=detection.bbox())
+                    candidates.append(candidate)
+                    # Keep the detector's per-candidate filtering in reading order.
+                    decision = evaluate_page_value(
+                        candidate,
+                        page_candidates=candidates,
+                        table_masks=table_masks,
+                        page_size=image.size,
                     )
-                fused = decision.accepted and (
-                    _FUSED_DEVIATION.search(read_text) is not None
-                    or _SIGNED_DEVIATION.search(read_text) is not None
-                    or _two_rows(read_text, crop)
-                )
-                # A deviation coarser than its nominal ("197.89 +56") is a
-                # stacked pair read flat, as surely as an invalid read.
-                if decision.rule_name in ("invalid_engineering_value", "implausible_deviation") or fused:
-                    check_cancelled()
-                    restacked = _restacked(
-                        pipeline, crop, read, european_decimals, turned=not settled
-                    )
-                    if fused and restacked:
-                        restacked = _keep_nominal_point(read_text, restacked)
-                    # An accepted read is replaced only by a real pair.
-                    if restacked and (not fused or "/" in restacked):
-                        retry = PageValueCandidate(text=restacked, bbox=detection.bbox())
-                        retry_decision = evaluate_page_value(
-                            retry,
-                            page_candidates=[*candidates[:-1], retry],
-                            table_masks=table_masks,
-                            page_size=image.size,
-                        )
-                        if retry_decision.accepted:
-                            candidate, decision = retry, retry_decision
-                            candidates[-1] = retry
-                # The line read squashes a callout printed in two rows, or a
-                # pair stacked inside a line, into noise ("※10 +0.1/0
-                # (#4422キー溝)" over "(KEY WAY)" read "+"). Read line by line,
-                # only where the line read failed, or where an accepted read
-                # still looks like a flattened pair ("※R7.57-0.05" for "0"
-                # over "-0.05") and the restack found none. A confident read
-                # with no number in it is text read right ("(OVERALL LENGTH)"
-                # at 0.999); line by line it only gains a neighbour's fragment.
-                confidence = float(read.get("confidence") or 0.0)
-                confident_text = (
-                    decision.rule_name == "no_numeric_component" and confidence >= CONFIDENT_TEXT_READ
-                )
-                rejected = (
-                    not decision.accepted
-                    and decision.rule_name not in HARD_EXCLUSION_RULES
-                    and not confident_text
-                )
-                pair_lost = fused and "/" not in candidate.text
-                # A value with words read as one line may have lost a line of
-                # them ("25(#4421キー溝)" over "(KEY WAY)").
-                worded = decision.rule_name == "annotated_engineering_value"
-                unsure = decision.accepted and confidence < UNSURE_READ
-                # A read with no pair may be one line of several: "2" for
-                # "(ALL AROUND)" over "R2(全周)". The reader then reads only a
-                # box its text detector finds more than one line in.
-                partial = (
-                    decision.accepted
-                    and not (rejected or pair_lost or worded or unsure)
-                    and "/" not in candidate.text
-                )
-                lines, texts = None, []
-                if rejected or pair_lost or worded or unsure or partial:
-                    # Only the detector's upright boxes are known: the point
-                    # vote that settles a turned crop misjudges two rows. An
-                    # upright box that failed may be upside down (a page
-                    # turned 180°), so it is read both ways.
-                    lines = read_callout_lines(
-                        pipeline,
-                        crop,
-                        upright=detection.upright and not rejected,
-                        context=_context_crop(detail, detection, turned=crop is not raw),
-                        lines_only=partial,
-                    )
-                if lines is not None:
-                    texts = [_DECIMAL_COMMA.sub(".", t) if european_decimals else t for t in lines["texts"]]
-                    # The Ø the line read lost too ("085.21 +0.05/0").
-                    retry = PageValueCandidate(text=_with_diameter(" ".join(texts), crop), bbox=detection.bbox())
-
-                    def judge(text: str) -> PageValueFilterDecision:
-                        return evaluate_page_value(
-                            PageValueCandidate(text=text, bbox=detection.bbox()),
-                            page_candidates=[*candidates[:-1], retry],
-                            table_masks=table_masks,
-                            page_size=image.size,
-                        )
-
-                    retry_decision = judge(retry.text)
-                    # A callout over several lines that fails as a whole may be
-                    # one value with lines of words under or over it.
-                    lined = None if retry_decision.accepted else split_annotated_value(retry.text, texts)
-                    if lined is not None and judge(lined.value).accepted:
-                        retry_decision = PageValueFilterDecision(
-                            accepted=True,
-                            rule_name="annotated_engineering_value",
-                            reason="One value with lines of words printed with it",
-                        )
-                    # An accepted read is replaced only by an accepted read,
-                    # and a flattened one only by a pair.
-                    better = rejected or (
-                        retry_decision.accepted and ("/" in retry.text or not pair_lost)
-                    )
-                    if partial:
-                        # Only by lines that hold what was read or words: a
-                        # neighbour's glyph clipped by the box ("a" over
-                        # "0.76") is no line of the callout.
-                        digits = re.sub(r"\D", "", candidate.text)
-                        better = retry_decision.accepted and all(
-                            digits in re.sub(r"\D", "", line) or len(_NOTE_WORD.findall(line)) >= 2
-                            for line in texts
-                        ) and digits in re.sub(r"\D", "", retry.text)
-                    # An unsure read where the box holds more lines or a
-                    # stacked pair is a fragment of them ("Ø8" at 0.36):
-                    # checked by a person, with what the lines read.
-                    fragment = unsure and (lines["lines"] >= 2 or lines["stacked"])
-                    if better or fragment:
-                        decision = retry_decision if better else PageValueFilterDecision(
+                    # The detector boxes blank strips between extension lines
+                    # (turned 81810200044: 20 of 46 reviews). A read of nothing
+                    # where the text detector finds no text either has nothing
+                    # for a person to check; one it finds text in (a note block
+                    # read sideways) is still reviewed.
+                    if not read_text and not text_boxes(pipeline, crop)[1]:
+                        decision = PageValueFilterDecision(
                             accepted=False,
-                            rule_name="unsure_fragment",
-                            reason="An unsure read of part of a callout printed over lines",
+                            rule_name="nothing_printed",
+                            reason="The detector boxed an area with no text printed in it",
                         )
-                        candidate = candidates[-1] = retry
-                        confidence = lines["confidence"]
-                        read = {**read, "text": retry.text, "confidence": confidence}
-                    else:
-                        texts = []
-                # A value printed with words ("※10 +0.1/0 (#4422キー溝)") is
-                # published whole as read; its value, without the words, the
-                # inspection mark or the JIS count, is what gets labelled.
-                annotated = (
-                    split_annotated_value(candidate.text, texts)
-                    if decision.rule_name == "annotated_engineering_value"
-                    else None
-                )
-                # Still one deviation where a stacked pair was read flat
-                # ("※R7.57-0.05" for "0" over "-0.05"): the words passed, the
-                # value may not have.
-                still_flat = fused and "/" not in candidate.text
-                if annotated is not None and (
-                    still_flat or confidence < ANNOTATED_MIN_CONFIDENCE
-                ):
-                    decision = PageValueFilterDecision(
-                        accepted=False,
-                        rule_name="unsure_annotated_value",
-                        reason="An annotated value read too unsurely, or as a flattened pair, to publish unchecked",
+                    fused = decision.accepted and (
+                        _FUSED_DEVIATION.search(read_text) is not None
+                        or _SIGNED_DEVIATION.search(read_text) is not None
+                        or _two_rows(read_text, crop)
                     )
-                text = candidate.text.strip()
-                state, reason = _state(text, decision)
-                # Published as the gate judged it: the ends of a dimension line
-                # the box cut through read as dashes ("1.79-", "R0.1—") and the
-                # gate weighed the value without them. The raw read is kept.
-                if state == "eligible":
-                    text = normalize_page_value_text(text)
-                rule_counts[decision.rule_name] = rule_counts.get(decision.rule_name, 0) + 1
-                if state == "review" and decision.rule_name == "no_numeric_component":
-                    text = ""
-                symbols = read.get("symbols_detected")
-                feature = classify_feature(
-                    annotated.bare if annotated is not None else text,
-                    symbols=symbols if isinstance(symbols, dict) else None,
-                )
-                region = {
-                    "candidate_id": f"Y{len(candidates):04d}",
-                    "bbox": detection.bbox(),
-                    "text": text,
-                    "confidence": confidence,
-                    "type": read.get("type"),
-                    "category": feature.category,
-                    "subtype": feature.subtype,
-                    "label": feature.label,
-                    "orientation": "vertical" if abs(detection.angle) > 45.0 else "horizontal",
-                    "rotation": 0 if detection.upright else detection.angle,
-                    "needs_review": state == "review",
-                    "recognized": bool(text),
-                    "agreement": read.get("agreement", 0.0),
-                    "engine": f"callout-detector+{read.get('engine', 'paddleocr')}",
-                    "symbols_detected": symbols,
-                    "detector_class": detection.class_name,
-                    "detector_score": round(detection.score, 3),
-                    "page_filter_rule": decision.rule_name,
-                    "page_filter_reason": decision.reason,
-                    "review_reason": reason if state == "review" else "",
-                }
-                if annotated is not None:
-                    region.update(annotated.fields())
-                if not detection.upright:
-                    region["oriented_box"] = detection.oriented_box()
-                if state == "eligible":
-                    regions.append(region)
-                elif state == "review":
-                    review_candidates.append(region)
-                candidate_outcomes.append(
-                    {
-                        "candidate_id": region["candidate_id"],
-                        "bbox": dict(region["bbox"]),
-                        "polygon": [list(point) for point in detection.corners()],
-                        "state": state,
+                    # A deviation coarser than its nominal ("197.89 +56") is a
+                    # stacked pair read flat, as surely as an invalid read.
+                    if decision.rule_name in ("invalid_engineering_value", "implausible_deviation") or fused:
+                        check_cancelled()
+                        restacked = _restacked(
+                            pipeline, crop, read, european_decimals, turned=not settled
+                        )
+                        if fused and restacked:
+                            restacked = _keep_nominal_point(read_text, restacked)
+                        # An accepted read is replaced only by a real pair.
+                        if restacked and (not fused or "/" in restacked):
+                            retry = PageValueCandidate(text=restacked, bbox=detection.bbox())
+                            retry_decision = evaluate_page_value(
+                                retry,
+                                page_candidates=[*candidates[:-1], retry],
+                                table_masks=table_masks,
+                                page_size=image.size,
+                            )
+                            if retry_decision.accepted:
+                                candidate, decision = retry, retry_decision
+                                candidates[-1] = retry
+                    # The line read squashes a callout printed in two rows, or a
+                    # pair stacked inside a line, into noise ("※10 +0.1/0
+                    # (#4422キー溝)" over "(KEY WAY)" read "+"). Read line by line,
+                    # only where the line read failed, or where an accepted read
+                    # still looks like a flattened pair ("※R7.57-0.05" for "0"
+                    # over "-0.05") and the restack found none. A confident read
+                    # with no number in it is text read right ("(OVERALL LENGTH)"
+                    # at 0.999); line by line it only gains a neighbour's fragment.
+                    confidence = float(read.get("confidence") or 0.0)
+                    confident_text = (
+                        decision.rule_name == "no_numeric_component" and confidence >= CONFIDENT_TEXT_READ
+                    )
+                    rejected = (
+                        not decision.accepted
+                        and decision.rule_name not in HARD_EXCLUSION_RULES
+                        and not confident_text
+                    )
+                    pair_lost = fused and "/" not in candidate.text
+                    # A value with words read as one line may have lost a line of
+                    # them ("25(#4421キー溝)" over "(KEY WAY)").
+                    worded = decision.rule_name == "annotated_engineering_value"
+                    unsure = decision.accepted and confidence < UNSURE_READ
+                    # A read with no pair may be one line of several: "2" for
+                    # "(ALL AROUND)" over "R2(全周)". The reader then reads only a
+                    # box its text detector finds more than one line in.
+                    partial = (
+                        decision.accepted
+                        and not (rejected or pair_lost or worded or unsure)
+                        and "/" not in candidate.text
+                    )
+                    lines, texts = None, []
+                    if rejected or pair_lost or worded or unsure or partial:
+                        # Only the detector's upright boxes are known: the point
+                        # vote that settles a turned crop misjudges two rows. An
+                        # upright box that failed may be upside down (a page
+                        # turned 180°), so it is read both ways.
+                        lines = read_callout_lines(
+                            pipeline,
+                            crop,
+                            upright=detection.upright and not rejected,
+                            context=_context_crop(detail, detection, turned=crop is not raw),
+                            lines_only=partial,
+                        )
+                    if lines is not None:
+                        texts = [_DECIMAL_COMMA.sub(".", t) if european_decimals else t for t in lines["texts"]]
+                        # The Ø the line read lost too ("085.21 +0.05/0").
+                        retry = PageValueCandidate(text=_with_diameter(" ".join(texts), crop), bbox=detection.bbox())
+
+                        def judge(text: str) -> PageValueFilterDecision:
+                            return evaluate_page_value(
+                                PageValueCandidate(text=text, bbox=detection.bbox()),
+                                page_candidates=[*candidates[:-1], retry],
+                                table_masks=table_masks,
+                                page_size=image.size,
+                            )
+
+                        retry_decision = judge(retry.text)
+                        # A callout over several lines that fails as a whole may be
+                        # one value with lines of words under or over it.
+                        lined = None if retry_decision.accepted else split_annotated_value(retry.text, texts)
+                        if lined is not None and judge(lined.value).accepted:
+                            retry_decision = PageValueFilterDecision(
+                                accepted=True,
+                                rule_name="annotated_engineering_value",
+                                reason="One value with lines of words printed with it",
+                            )
+                        # An accepted read is replaced only by an accepted read,
+                        # and a flattened one only by a pair.
+                        better = rejected or (
+                            retry_decision.accepted and ("/" in retry.text or not pair_lost)
+                        )
+                        if partial:
+                            # Only by lines that hold what was read or words: a
+                            # neighbour's glyph clipped by the box ("a" over
+                            # "0.76") is no line of the callout.
+                            digits = re.sub(r"\D", "", candidate.text)
+                            better = retry_decision.accepted and all(
+                                digits in re.sub(r"\D", "", line) or len(_NOTE_WORD.findall(line)) >= 2
+                                for line in texts
+                            ) and digits in re.sub(r"\D", "", retry.text)
+                        # An unsure read where the box holds more lines or a
+                        # stacked pair is a fragment of them ("Ø8" at 0.36):
+                        # checked by a person, with what the lines read.
+                        fragment = unsure and (lines["lines"] >= 2 or lines["stacked"])
+                        if better or fragment:
+                            decision = retry_decision if better else PageValueFilterDecision(
+                                accepted=False,
+                                rule_name="unsure_fragment",
+                                reason="An unsure read of part of a callout printed over lines",
+                            )
+                            candidate = candidates[-1] = retry
+                            confidence = lines["confidence"]
+                            read = {**read, "text": retry.text, "confidence": confidence}
+                        else:
+                            texts = []
+                    # A value printed with words ("※10 +0.1/0 (#4422キー溝)") is
+                    # published whole as read; its value, without the words, the
+                    # inspection mark or the JIS count, is what gets labelled.
+                    annotated = (
+                        split_annotated_value(candidate.text, texts)
+                        if decision.rule_name == "annotated_engineering_value"
+                        else None
+                    )
+                    # Still one deviation where a stacked pair was read flat
+                    # ("※R7.57-0.05" for "0" over "-0.05"): the words passed, the
+                    # value may not have.
+                    still_flat = fused and "/" not in candidate.text
+                    if annotated is not None and (
+                        still_flat or confidence < ANNOTATED_MIN_CONFIDENCE
+                    ):
+                        decision = PageValueFilterDecision(
+                            accepted=False,
+                            rule_name="unsure_annotated_value",
+                            reason="An annotated value read too unsurely, or as a flattened pair, to publish unchecked",
+                        )
+                    text = candidate.text.strip()
+                    state, reason = _state(text, decision)
+                    # Published as the gate judged it: the ends of a dimension line
+                    # the box cut through read as dashes ("1.79-", "R0.1—") and the
+                    # gate weighed the value without them. The raw read is kept.
+                    if state == "eligible":
+                        text = normalize_page_value_text(text)
+                    rule_counts[decision.rule_name] = rule_counts.get(decision.rule_name, 0) + 1
+                    if state == "review" and decision.rule_name == "no_numeric_component":
+                        text = ""
+                    symbols = read.get("symbols_detected")
+                    feature = classify_feature(
+                        annotated.bare if annotated is not None else text,
+                        symbols=symbols if isinstance(symbols, dict) else None,
+                    )
+                    region = {
+                        "candidate_id": f"Y{len(candidates):04d}",
+                        "bbox": detection.bbox(),
                         "text": text,
-                        "raw_text": str(read.get("raw_ocr") or read.get("text") or ""),
-                        "confidence": region["confidence"],
-                        "recognized": region["recognized"],
-                        "reason": reason,
-                        "rule": decision.rule_name,
-                        "type": region["type"],
-                        "category": region["category"],
-                        "subtype": region["subtype"],
-                        "label": region["label"],
-                        "orientation": region["orientation"],
-                        "rotation": float(region["rotation"]),
-                        "oriented_box": region.get("oriented_box"),
+                        "confidence": confidence,
+                        "type": read.get("type"),
+                        "category": feature.category,
+                        "subtype": feature.subtype,
+                        "label": feature.label,
+                        "orientation": "vertical" if abs(detection.angle) > 45.0 else "horizontal",
+                        "rotation": 0 if detection.upright else detection.angle,
+                        "needs_review": state == "review",
+                        "recognized": bool(text),
+                        "agreement": read.get("agreement", 0.0),
+                        "engine": f"callout-detector+{read.get('engine', 'paddleocr')}",
+                        "symbols_detected": symbols,
+                        "detector_class": detection.class_name,
+                        "detector_score": round(detection.score, 3),
+                        "page_filter_rule": decision.rule_name,
+                        "page_filter_reason": decision.reason,
+                        "review_reason": reason if state == "review" else "",
                     }
-                )
+                    if annotated is not None:
+                        region.update(annotated.fields())
+                    if not detection.upright:
+                        region["oriented_box"] = detection.oriented_box()
+                    if state == "eligible":
+                        regions.append(region)
+                    elif state == "review":
+                        review_candidates.append(region)
+                    candidate_outcomes.append(
+                        {
+                            "candidate_id": region["candidate_id"],
+                            "bbox": dict(region["bbox"]),
+                            "polygon": [list(point) for point in detection.corners()],
+                            "state": state,
+                            "text": text,
+                            "raw_text": str(read.get("raw_ocr") or read.get("text") or ""),
+                            "confidence": region["confidence"],
+                            "recognized": region["recognized"],
+                            "reason": reason,
+                            "rule": decision.rule_name,
+                            "type": region["type"],
+                            "category": region["category"],
+                            "subtype": region["subtype"],
+                            "label": region["label"],
+                            "orientation": region["orientation"],
+                            "rotation": float(region["rotation"]),
+                            "oriented_box": region.get("oriented_box"),
+                        }
+                    )
             report(
                 stage="recognizing",
                 message=f"Read {len(candidates)} of {total} detected callouts",
@@ -925,17 +941,20 @@ def scan_with_detector(
             )
 
     if render_region is None:
-        read_values(found)
+        read_values(found, "Page")
     else:
         # Still overlap zoom detection and recognition. On cancellation wait
         # for this worker to finish so it cannot outlive its scan job.
+        def detect_zoomed() -> list[callout_detector.Detection]:
+            with trace_span("YOLO zoom detection"):
+                return _zoomed_detections(
+                    render_region, image, page_layout, scope_bbox, check_cancelled,
+                )
+
         with ThreadPoolExecutor(max_workers=1) as zoom_pool:
-            pending_zoom = zoom_pool.submit(
-                _zoomed_detections, render_region, image, page_layout, scope_bbox,
-                check_cancelled,
-            )
+            pending_zoom = zoom_pool.submit(copy_context().run, detect_zoomed)
             try:
-                read_values(found)
+                read_values(found, "Page")
                 report(
                     stage="detecting",
                     message="Looking closer at the drawing views",
@@ -963,14 +982,15 @@ def scan_with_detector(
                 added.append((p.scaled(1 / to_page), p))
         added = prepared(added)
         found += added
-        read_values(added)
+        read_values(added, "Zoom")
 
     # The page again with every box found so far, zoomed ones included,
     # hidden: a callout crowded by its boxed neighbours can surface once they
     # are gone (crankcase 0.29 beside a zoomed 0.36).
     check_cancelled()
     try:
-        hidden = _hidden_detections(detail, [d for d, _ in found])
+        with trace_span("YOLO masked recovery"):
+            hidden = _hidden_detections(detail, [d for d, _ in found])
     except Exception:  # noqa: BLE001 - the earlier passes already have their boxes
         hidden = []
     revealed = []
@@ -985,7 +1005,7 @@ def scan_with_detector(
             revealed.append((d, p))
     revealed = prepared(revealed)
     found += revealed
-    read_values(revealed)
+    read_values(revealed, "Recovery")
 
     report(
         stage="notes",

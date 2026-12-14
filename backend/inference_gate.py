@@ -125,6 +125,7 @@ class InferenceCapacityGate:
                 operation,
                 waited_seconds=acquired_at - wait_started,
                 active_seconds=released_at - acquired_at,
+                started_at=acquired_at,
             )
 
     def status(self) -> dict[str, Any]:

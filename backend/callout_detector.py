@@ -17,11 +17,14 @@ import math
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import cv2
 import numpy as np
 from PIL import Image
+
+from run_report import record_model_call
 
 MODEL_PATH = Path(__file__).resolve().parent / "models" / "callout_detector.bin"
 CLASS_NAMES = ("dimension", "gdt", "note")
@@ -284,8 +287,22 @@ def detect(image: Image.Image) -> list[Detection]:
     session = _get_session()
     # ONNX is a separate CPU resource, not a lease from the Paddle pool.
     # Allow one detector call at a time even with multiple scan workers.
-    with _inference_lock:
-        (output,) = session.run(None, {session.get_inputs()[0].name: tensor})
+    wait_started = perf_counter()
+    started = None
+    try:
+        with _inference_lock:
+            started = perf_counter()
+            try:
+                (output,) = session.run(None, {session.get_inputs()[0].name: tensor})
+            finally:
+                ended = perf_counter()
+    finally:
+        if started is not None:
+            record_model_call(
+                "callout_detector",
+                model="YOLO OBB", device="CPU", started_at=started,
+                waited_seconds=started - wait_started, active_seconds=ended - started,
+            )
     return decode(output, gain=gain, pad_x=pad_x, pad_y=pad_y)
 
 

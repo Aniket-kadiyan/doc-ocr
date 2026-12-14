@@ -585,7 +585,8 @@ export interface TitleFieldSourcePdf {
 export async function runTitleFields(
   pageCanvas: HTMLCanvasElement,
   keywords: string[] = getTitleKeywords(),
-  sourcePdf?: TitleFieldSourcePdf
+  sourcePdf?: TitleFieldSourcePdf,
+  timingJobId?: string
 ): Promise<TitleField[]> {
   if (keywords.length === 0) return [];
 
@@ -599,6 +600,7 @@ export async function runTitleFields(
   const form = new FormData();
   form.append("file", blob, "page.png");
   form.append("keywords", keywords.join(","));
+  if (timingJobId) form.append("timing_job_id", timingJobId);
   if (sourcePdf) {
     form.append("source_pdf", sourcePdf.pdf, "drawing.pdf");
     form.append("page", String(sourcePdf.page));

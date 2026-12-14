@@ -113,6 +113,7 @@ export interface RunScanJobOptions {
   /** Hidden balloons, whited out in every image the detector sees. */
   hiddenValueBoxes?: BBox[];
   onProgress?: (progress: ScanProgress) => void;
+  timing?: import("@/lib/scanTiming").ScanTiming;
 }
 
 export interface ScanJobResult {
@@ -336,7 +337,9 @@ export async function runScanJob({
   existingValueBoxes = [],
   hiddenValueBoxes = [],
   onProgress,
+  timing,
 }: RunScanJobOptions): Promise<ScanJobResult> {
+  timing?.step("encode");
   const blob = await new Promise<Blob>((resolve, reject) => {
     sourceCanvas.toBlob((encoded) => {
       if (encoded) resolve(encoded);
@@ -386,6 +389,7 @@ export async function runScanJob({
   const createUrl = query
     ? `${baseUrl}/ocr/scan-jobs?${query}`
     : `${baseUrl}/ocr/scan-jobs`;
+  timing?.step("submit");
   const created = await fetchWithRequestId(
     createUrl,
     { method: "POST", headers, body: form },
@@ -401,6 +405,8 @@ export async function runScanJob({
   const scanRequestId = responseRequestId(created);
 
   let snapshot = (await created.json()) as ApiScanJobSnapshot;
+  timing?.job(snapshot.job_id);
+  timing?.step("wait");
   onProgress?.(toProgress(snapshot, displayScale));
 
   while (
@@ -440,6 +446,7 @@ export async function runScanJob({
     throw new Error("Auto-balloon scan completed without a result");
   }
 
+  timing?.step("apply");
   const regions = snapshot.result.coordinate_space === "page"
     ? mapPageSegmentRegions(
         snapshot.result.regions ?? [],

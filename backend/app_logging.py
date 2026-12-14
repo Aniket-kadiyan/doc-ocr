@@ -94,6 +94,13 @@ class JsonLogFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
+class ConsoleLogFormatter(JsonLogFormatter):
+    def format(self, record: logging.LogRecord) -> str:
+        if getattr(record, "event", "") == "scan_timing_summary":
+            return record.getMessage()
+        return super().format(record)
+
+
 def _managed_handlers(logger: logging.Logger) -> list[logging.Handler]:
     return [
         handler for handler in logger.handlers
@@ -113,7 +120,6 @@ def configure_logging(config: RuntimeConfig) -> Path:
         logger.removeHandler(handler)
         handler.close()
 
-    formatter = JsonLogFormatter()
     context_filter = _ContextFilter()
     console = logging.StreamHandler(sys.stderr)
     file_handler = RotatingFileHandler(
@@ -126,9 +132,10 @@ def configure_logging(config: RuntimeConfig) -> Path:
     for handler in (console, file_handler):
         setattr(handler, _HANDLER_MARKER, True)
         handler.setLevel(config.log_level)
-        handler.setFormatter(formatter)
         handler.addFilter(context_filter)
         logger.addHandler(handler)
+    console.setFormatter(ConsoleLogFormatter())
+    file_handler.setFormatter(JsonLogFormatter())
     return log_path
 
 
@@ -142,6 +149,16 @@ def shutdown_logging() -> None:
 
 def get_logger(component: str) -> logging.Logger:
     return logging.getLogger(f"qtracx.{component.strip('.') or 'backend'}")
+
+
+def emit_scan_timing(message: str, details: dict[str, Any]) -> None:
+    """Write the requested timing summary independently of other log levels."""
+    record = get_logger("scan_timing").makeRecord(
+        "qtracx.scan_timing", logging.INFO, __file__, 0, message, (), None,
+        extra={"event": "scan_timing_summary", "details": details},
+    )
+    for handler in _managed_handlers(_BASE_LOGGER):
+        handler.handle(record)
 
 
 def request_id(value: str | None = None) -> str:
