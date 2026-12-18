@@ -327,9 +327,11 @@ def _projected_polylines(shape, compound, deflection: float) -> list[list[tuple[
     polylines = []
     if compound is None or compound.IsNull():
         return polylines
+    # OCP 7.8 exposes the edge cast as Edge_s. Newer bindings also use Edge.
+    as_edge = getattr(TopoDS, "Edge", None) or TopoDS.Edge_s
     explorer = TopExp_Explorer(compound, TopAbs_EDGE)
     while explorer.More():
-        curve = BRepAdaptor_Curve(TopoDS.Edge(explorer.Current()))
+        curve = BRepAdaptor_Curve(as_edge(explorer.Current()))
         points = GCPnts_QuasiUniformDeflection(curve, deflection)
         if points.IsDone() and points.NbPoints() > 1:
             polylines.append(
