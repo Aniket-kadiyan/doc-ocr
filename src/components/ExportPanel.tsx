@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   exportInspectionJSON,
   exportXML,
@@ -14,6 +14,10 @@ import {
 } from "@/lib/excelExport";
 import { createChecksheet } from "@/lib/checksheetClient";
 import { buildChecksheetCreationSnapshot } from "@/lib/checksheetSnapshot";
+import {
+  withDimensionReferences,
+  type ReferenceLink,
+} from "@/lib/referenceLinks";
 import { getProject } from "@/lib/db";
 import {
   buildVerificationPayload,
@@ -48,6 +52,8 @@ import { useNotifications } from "@/components/NotificationProvider";
 interface ExportPanelProps {
   disabled?: boolean;
   referenceTables?: readonly PageReferenceTable[];
+  /** Drawing labels linked to a dimension table, for check sheets. */
+  dimensionReferences?: readonly ReferenceLink[];
   scanCandidates?: readonly ScanCandidate[];
 }
 
@@ -93,10 +99,17 @@ async function loadCompanyLogo(): Promise<string | undefined> {
 export function ExportPanel({
   disabled = false,
   referenceTables = [],
+  dimensionReferences = [],
   scanCandidates = [],
 }: ExportPanelProps) {
   const { notifyError, notifySuccess } = useNotifications();
-  const annotations = useAnnotationStore((s) => s.annotations);
+  const storedAnnotations = useAnnotationStore((s) => s.annotations);
+  // Every export reads linked letter dimensions (K±0.5 → the selected part's
+  // table value) the same way the check sheet does.
+  const annotations = useMemo(
+    () => withDimensionReferences(storedAnnotations, dimensionReferences),
+    [storedAnnotations, dimensionReferences]
+  );
   const projectName = useAnnotationStore((s) => s.projectName);
   const projectId = useAnnotationStore((s) => s.projectId);
   const currentPage = useAnnotationStore((s) => s.currentPage);
@@ -255,12 +268,13 @@ export function ExportPanel({
       const creation = buildChecksheetCreationSnapshot({
         checksheetName: name,
         readingColumns,
-        annotations,
+        annotations: storedAnnotations,
         projectId,
         projectName,
         project,
         metadata,
         referenceTables,
+        dimensionReferences,
         scanCandidates: [...scanCandidates],
         balloonStyle: balloonStyleSelection,
       });

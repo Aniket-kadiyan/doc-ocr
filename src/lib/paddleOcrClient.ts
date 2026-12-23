@@ -8,7 +8,10 @@ import { fixEngineeringSymbols } from "@/lib/engineeringSymbols";
 import { getTitleKeywords } from "@/lib/titleKeywords";
 import { isOcrDebugDumpEnabled, isOcrDebugDumpForce } from "@/lib/ocrDebugDump";
 import { mergeSymbolHints } from "@/lib/visualSymbols";
-import type { ReferencePointsResult } from "@/types/referencePoint";
+import type {
+  ReferencePointsResult,
+  ReferenceReadRequest,
+} from "@/types/referencePoint";
 import { apiRequestError, fetchWithRequestId } from "@/lib/requestDiagnostics";
 
 export type OcrEngine = "paddleocr" | "paddleocr+vision" | "paddleocr+compose";
@@ -629,11 +632,13 @@ export async function runTitleFields(
  *
  * `displayScale` is the submitted canvas's pixels per annotation pixel, and
  * every box comes back already divided by it — the same contract the scan job
- * uses, so the result drops straight onto the drawing.
+ * uses, so the result drops straight onto the drawing. `request` asks the
+ * model-backed pass to read one drawn region or one picked candidate.
  */
 export async function runReferencePoints(
   pageCanvas: HTMLCanvasElement,
-  displayScale = 1
+  displayScale = 1,
+  request: ReferenceReadRequest = {}
 ): Promise<ReferencePointsResult> {
   const blob = await new Promise<Blob>((resolve, reject) => {
     pageCanvas.toBlob((b) => {
@@ -645,6 +650,14 @@ export async function runReferencePoints(
   const form = new FormData();
   form.append("file", blob, "page.png");
   form.append("display_scale", String(displayScale));
+  // Only the model-backed pass (OCR_VLM_REFERENCE_ENABLED) reads these; the
+  // region is in annotation coordinates, like every box this route returns.
+  if (request.region) form.append("region", JSON.stringify(request.region));
+  if (request.tableKind) form.append("table_kind", request.tableKind);
+  if (request.candidateId) form.append("candidate_id", request.candidateId);
+  if (request.detections?.length) {
+    form.append("detections", JSON.stringify(request.detections));
+  }
 
   const res = await fetchWithRequestId(
     `${getOcrApiUrl()}/ocr/reference-points`,

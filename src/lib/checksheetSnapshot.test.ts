@@ -4,6 +4,7 @@ import type { ProjectRecord } from "@/lib/db";
 import { makeAnnotation } from "@/test/annotationFixture";
 import type { PageReferenceTable } from "@/types/referencePoint";
 import type { ScanCandidate } from "@/types/scanCandidate";
+import type { ReferenceLink } from "@/lib/referenceLinks";
 
 const project: ProjectRecord = {
   id: "project-1",
@@ -213,5 +214,92 @@ describe("checksheet creation snapshot", () => {
 
     expect(creation.payload.items).toHaveLength(3);
     expect(creation.payload.items[0].balloon_number).toBe(1);
+  });
+
+  const dimensionLink = (overrides: Partial<ReferenceLink> = {}): ReferenceLink => ({
+    id: "link:c1",
+    detectionId: "c1",
+    detectionKind: "candidate",
+    detectionText: "K±0.5",
+    detectionBox: { x: 5, y: 6, width: 30, height: 10 },
+    page: 1,
+    label: "K",
+    columnId: "col3",
+    columnLabel: "K",
+    cellId: "k01",
+    cellBox: { x: 90, y: 0, width: 20, height: 10 },
+    rowId: "row0",
+    partNumber: "1-968859-3",
+    value: "22.6",
+    corrected: false,
+    tolerance: "±0.5",
+    toleranceSource: "drawing",
+    method: "exact_label",
+    status: "matched",
+    reason: "",
+    evidence: "",
+    ...overrides,
+  });
+
+  it("adds a matched letter dimension as a characteristic of the selected part", () => {
+    const creation = buildChecksheetCreationSnapshot({
+      checksheetName: "Crimp",
+      readingColumns: ["Part 1"],
+      annotations: [makeAnnotation({ number: 1 })],
+      dimensionReferences: [
+        dimensionLink(),
+        dimensionLink({ id: "link:c2", detectionId: "c2", status: "review", value: null }),
+      ],
+      projectId: project.id,
+      projectName: "Crimp drawing",
+      project,
+      metadata: { partName: "", documentNumber: "", revisionNumber: "" },
+    });
+    const items = creation.payload.items;
+    expect(items).toHaveLength(2);
+    expect(items[1]).toMatchObject({
+      annotation_id: "dimension-reference:c1",
+      balloon_number: 2,
+      item_kind: "balloon",
+      reference: null,
+      label: "K · 1-968859-3",
+      specification: "22.6",
+      tolerance: "+0.5, -0.5",
+      bbox: { x: 5, y: 6, width: 30, height: 10 },
+    });
+  });
+
+  it("gives an accepted letter balloon its table value instead of a second row", () => {
+    const creation = buildChecksheetCreationSnapshot({
+      checksheetName: "Crimp",
+      readingColumns: ["Part 1"],
+      annotations: [makeAnnotation({ id: "ann-k", number: 4, value: "K±0.5" })],
+      dimensionReferences: [dimensionLink({ detectionId: "ann-k", detectionKind: "annotation" })],
+      projectId: project.id,
+      projectName: "Crimp drawing",
+      project,
+      metadata: { partName: "", documentNumber: "", revisionNumber: "" },
+    });
+    expect(creation.payload.items).toHaveLength(1);
+    expect(creation.payload.items[0]).toMatchObject({
+      annotation_id: "ann-k",
+      specification: "22.6",
+      tolerance: "+0.5, -0.5",
+      label: "K · 1-968859-3",
+    });
+  });
+
+  it("allows a checksheet of linked dimensions only", () => {
+    const creation = buildChecksheetCreationSnapshot({
+      checksheetName: "Crimp",
+      readingColumns: ["Part 1"],
+      annotations: [],
+      dimensionReferences: [dimensionLink()],
+      projectId: project.id,
+      projectName: "Crimp drawing",
+      project,
+      metadata: { partName: "", documentNumber: "", revisionNumber: "" },
+    });
+    expect(creation.payload.items.map((item) => item.balloon_number)).toEqual([1]);
   });
 });

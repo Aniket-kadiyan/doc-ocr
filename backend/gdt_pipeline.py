@@ -1460,6 +1460,32 @@ def drop_frames_inside_text(
     return kept
 
 
+def drop_unread_empty_frames(
+    frame_regions: list[dict[str, Any]],
+    text_boxes: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """
+    Remove frames with nothing read in them where no text was detected.
+
+    A part's own outline rules off frame-shaped boxes: the stepped body of
+    411-03-23 WP Shaft1 came back as "⌓ ?", its centre hole matched as the
+    symbol, with no tolerance and no datum. A real frame too faint to read
+    still has print in it, which the detector boxes; that one stays for
+    review.
+    """
+    kept: list[dict[str, Any]] = []
+    for region in frame_regions:
+        parsed = (region.get("gdt") or {}).get("frames") or []
+        unread = bool(parsed) and all(
+            (f.get("tolerance") or {}).get("state") != fcf_parse.PRESENT and not f.get("datums")
+            for f in parsed
+        )
+        if unread and not any(_centre_inside(t, region["bbox"]) for t in text_boxes):
+            continue
+        kept.append(region)
+    return kept
+
+
 def attach_adjacent_text(
     frame_regions: list[dict[str, Any]],
     texts: Sequence[tuple[str, dict[str, Any]]],

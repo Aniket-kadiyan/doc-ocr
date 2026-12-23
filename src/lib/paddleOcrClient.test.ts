@@ -4,6 +4,7 @@ import {
   mapPageSegmentRegions,
   mapSegmentCandidateOutcomes,
   mapSegmentRegions,
+  runReferencePoints,
 } from "@/lib/paddleOcrClient";
 
 describe("OCR API transport", () => {
@@ -247,5 +248,57 @@ describe("scan result coordinate mapping", () => {
       authoritativeReread: true,
       valueBox: { x: 130, y: 240, width: 50, height: 12 },
     });
+  });
+});
+
+describe("reference table requests", () => {
+  const canvas = {
+    toBlob: (done: (blob: Blob | null) => void) =>
+      done(new Blob(["png"], { type: "image/png" })),
+  } as unknown as HTMLCanvasElement;
+
+  async function sentForm(request?: Parameters<typeof runReferencePoints>[2]) {
+    const calls: FormData[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(init?.body as FormData);
+      return new Response(
+        JSON.stringify({ found: false, tableCount: 0, table: null, unmatchedSymbols: [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+    try {
+      await runReferencePoints(canvas, 2, request);
+    } finally {
+      globalThis.fetch = original;
+    }
+    return calls[0];
+  }
+
+  it("sends nothing new for the automatic pass", async () => {
+    const form = await sentForm();
+    expect(form.get("display_scale")).toBe("2");
+    expect(form.has("region")).toBe(false);
+    expect(form.has("table_kind")).toBe(false);
+    expect(form.has("candidate_id")).toBe(false);
+  });
+
+  it("sends a drawn region in annotation coordinates with its kind", async () => {
+    const form = await sentForm({
+      region: { x: 10, y: 20, width: 300, height: 120 },
+      tableKind: "dimension_table",
+    });
+    expect(JSON.parse(String(form.get("region")))).toEqual({
+      x: 10,
+      y: 20,
+      width: 300,
+      height: 120,
+    });
+    expect(form.get("table_kind")).toBe("dimension_table");
+  });
+
+  it("sends a picked candidate", async () => {
+    const form = await sentForm({ candidateId: "T3" });
+    expect(form.get("candidate_id")).toBe("T3");
   });
 });

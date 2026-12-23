@@ -1,0 +1,557 @@
+{
+  "drawing": "Docs/Minda/430011664806.pdf",
+  "page": 1,
+  "kind": "dimension_table",
+  "note": "Transcribed by hand from the sheet. Values are shared by every part number of a merged group.",
+  "columns": [
+    "A",
+    "B",
+    "D_DR",
+    "C",
+    "E",
+    "D_ISO",
+    "F",
+    "G",
+    "H",
+    "J",
+    "K"
+  ],
+  "groups": [
+    {
+      "parts": [
+        "1-1719506-3",
+        "1-1719506-1"
+      ],
+      "values": [
+        "4.0",
+        "4.2",
+        "2.0",
+        "5.0",
+        "5.0",
+        "3.5",
+        "3.5",
+        "5.9",
+        "7.5",
+        "0.8",
+        "21.0"
+      ]
+    },
+    {
+      "parts": [
+        "2-968859-3",
+        "1-968859-3",
+        "1-968859-1"
+      ],
+      "values": [
+        "4.5",
+        "4.7",
+        "2.3",
+        "6.0",
+        "6.0",
+        "4.3",
+        "4.3",
+        "7.0",
+        "8.5",
+        "1.25",
+        "22.6"
+      ]
+    },
+    {
+      "parts": [
+        "2-968857-3",
+        "1-968857-3",
+        "1-968857-2",
+        "1-968857-1"
+      ],
+      "values": [
+        "3.6",
+        "3.8",
+        "1.7",
+        "5.0",
+        "5.0",
+        "3.5",
+        "3.5",
+        "6.0",
+        "7.6",
+        "0.8",
+        "21.0"
+      ]
+    },
+    {
+      "parts": [
+        "1-968855-3",
+        "1-968855-2",
+        "1-968855-1"
+      ],
+      "values": [
+        "2.5",
+        "2.7",
+        "1.2",
+        "4.8",
+        "4.8",
+        "3.3",
+        "3.0",
+        "5.6",
+        "7.2",
+        "0.75",
+        "21.0"
+      ]
+    },
+    {
+      "parts": [
+        "1-2141859-3",
+        "1-2141859-2",
+        "1-2141859-1"
+      ],
+      "values": [
+        "2.4",
+        "2.3",
+        "1.0",
+        "4.5",
+        "4.5",
+        "3.2",
+        "2.5",
+        "5.1",
+        "6.7",
+        "0.75",
+        "21.0"
+      ]
+    },
+    {
+      "parts": [
+        "1-968882-3",
+        "1-968882-2",
+        "1-968882-1"
+      ],
+      "values": [
+        "2.1",
+        "2.1",
+        "0.8",
+        "4.5",
+        "4.5",
+        "3.2",
+        "2.5",
+        "5.1",
+        "6.7",
+        "0.75",
+        "21.0"
+      ]
+    },
+    {
+      "parts": [
+        "2-968853-3",
+        "1-968853-3",
+        "1-968853-1"
+      ],
+      "values": [
+        "4.5",
+        "4.7",
+        "2.3",
+        "5.7",
+        "5.9",
+        "3.3",
+        "4.3",
+        "6.8",
+        "8.7",
+        "0.8",
+        "22.6"
+      ]
+    },
+    {
+      "parts": [
+        "2-968851-3",
+        "1-968851-3",
+        "1-968851-2",
+        "1-968851-1"
+      ],
+      "values": [
+        "3.6",
+        "3.8",
+        "1.7",
+        "4.6",
+        "5.0",
+        "2.6",
+        "3.5",
+        "5.1",
+        "6.7",
+        "0.3",
+        "20.2"
+      ]
+    },
+    {
+      "parts": [
+        "1-968849-3",
+        "1-968849-2",
+        "1-968849-1"
+      ],
+      "values": [
+        "2.5",
+        "2.7",
+        "1.2",
+        "3.3",
+        "3.5",
+        "1.8",
+        "3.0",
+        "4.6",
+        "6.2",
+        "0.2",
+        "20.2"
+      ]
+    },
+    {
+      "parts": [
+        "1-2141857-3",
+        "1-2141857-1"
+      ],
+      "values": [
+        "2.4",
+        "2.3",
+        "1.0",
+        "2.9",
+        "2.9",
+        "1.4",
+        "2.5",
+        "3.8",
+        "5.7",
+        "0.2",
+        "20.2"
+      ]
+    },
+    {
+      "parts": [
+        "1-968880-3",
+        "1-968880-1"
+      ],
+      "values": [
+        "2.1",
+        "2.1",
+        "0.8",
+        "2.9",
+        "2.9",
+        "1.4",
+        "2.5",
+        "3.8",
+        "5.7",
+        "0.2",
+        "20.2"
+      ]
+    }
+  ],
+  "scan_letters": {
+    "note": "Letter-like detections from the app's detector scan at 250 dpi (page pixels). truth is the hand-checked verdict for bare letters: o65 H, o67 G, o70 F, o72 F are labels on dimension lines; o75 is the section-cut B (the sheet titles B-B); o63 is the S of the SERRATION heading (its box holds the rest of the word); the other not_a_letter ones are geometry fragments.",
+    "dpi": 250,
+    "items": [
+      {
+        "id": "o0",
+        "text": "K±0.5",
+        "bbox": {
+          "x": 774.4,
+          "y": 442.0,
+          "width": 247.8,
+          "height": 116.2
+        },
+        "truth": null
+      },
+      {
+        "id": "o1",
+        "text": "K±0.5",
+        "bbox": {
+          "x": 4634.9,
+          "y": 520.0,
+          "width": 199.1,
+          "height": 74.7
+        },
+        "truth": null
+      },
+      {
+        "id": "o4",
+        "text": "A±0.3",
+        "bbox": {
+          "x": 2054.5,
+          "y": 776.8,
+          "width": 180.2,
+          "height": 86.9
+        },
+        "truth": null
+      },
+      {
+        "id": "o5",
+        "text": "C±0.3",
+        "bbox": {
+          "x": 2677.8,
+          "y": 795.8,
+          "width": 163.7,
+          "height": 69.1
+        },
+        "truth": null
+      },
+      {
+        "id": "o6",
+        "text": "A±0.3",
+        "bbox": {
+          "x": 5880.2,
+          "y": 850.2,
+          "width": 214.2,
+          "height": 106.6
+        },
+        "truth": null
+      },
+      {
+        "id": "o7",
+        "text": "B±0.3",
+        "bbox": {
+          "x": 1890.8,
+          "y": 930.3,
+          "width": 97.9,
+          "height": 216.0
+        },
+        "truth": null
+      },
+      {
+        "id": "o13",
+        "text": "E±0.3",
+        "bbox": {
+          "x": 2479.7,
+          "y": 944.7,
+          "width": 89.0,
+          "height": 210.2
+        },
+        "truth": null
+      },
+      {
+        "id": "o14",
+        "text": "D",
+        "bbox": {
+          "x": 4482.0,
+          "y": 1091.4,
+          "width": 92.6,
+          "height": 80.3
+        },
+        "truth": "not_a_letter"
+      },
+      {
+        "id": "o16",
+        "text": "D",
+        "bbox": {
+          "x": 5814.1,
+          "y": 1019.7,
+          "width": 89.5,
+          "height": 144.5
+        },
+        "truth": "not_a_letter"
+      },
+      {
+        "id": "o17",
+        "text": "E±0.3",
+        "bbox": {
+          "x": 6125.6,
+          "y": 1013.1,
+          "width": 77.0,
+          "height": 185.4
+        },
+        "truth": null
+      },
+      {
+        "id": "o26",
+        "text": "S",
+        "bbox": {
+          "x": 4443.6,
+          "y": 1637.7,
+          "width": 132.3,
+          "height": 50.7
+        },
+        "truth": "not_a_letter"
+      },
+      {
+        "id": "o29",
+        "text": "D",
+        "bbox": {
+          "x": 5106.5,
+          "y": 1667.6,
+          "width": 109.4,
+          "height": 100.2
+        },
+        "truth": "not_a_letter"
+      },
+      {
+        "id": "o60",
+        "text": "E",
+        "bbox": {
+          "x": 5988.2,
+          "y": 5466.2,
+          "width": 176.5,
+          "height": 107.0
+        },
+        "truth": "not_a_letter"
+      },
+      {
+        "id": "o63",
+        "text": "S",
+        "bbox": {
+          "x": 3239.9,
+          "y": 144.2,
+          "width": 123.7,
+          "height": 174.8
+        },
+        "truth": "several_characters"
+      },
+      {
+        "id": "o65",
+        "text": "H",
+        "bbox": {
+          "x": 1186.7,
+          "y": 531.5,
+          "width": 110.8,
+          "height": 81.2
+        },
+        "truth": "dimension_line"
+      },
+      {
+        "id": "o67",
+        "text": "G",
+        "bbox": {
+          "x": 1143.3,
+          "y": 624.7,
+          "width": 112.8,
+          "height": 87.2
+        },
+        "truth": "dimension_line"
+      },
+      {
+        "id": "o70",
+        "text": "F",
+        "bbox": {
+          "x": 4939.9,
+          "y": 803.4,
+          "width": 64.7,
+          "height": 88.3
+        },
+        "truth": "dimension_line"
+      },
+      {
+        "id": "o71",
+        "text": "B-B",
+        "bbox": {
+          "x": 5704.9,
+          "y": 727.1,
+          "width": 163.5,
+          "height": 198.9
+        },
+        "truth": null
+      },
+      {
+        "id": "o72",
+        "text": "F",
+        "bbox": {
+          "x": 3656.7,
+          "y": 873.9,
+          "width": 59.9,
+          "height": 80.0
+        },
+        "truth": "dimension_line"
+      },
+      {
+        "id": "o73",
+        "text": "C±0.3",
+        "bbox": {
+          "x": 6289.5,
+          "y": 863.9,
+          "width": 190.9,
+          "height": 86.4
+        },
+        "truth": null
+      },
+      {
+        "id": "o75",
+        "text": "B",
+        "bbox": {
+          "x": 1007.7,
+          "y": 1198.1,
+          "width": 180.4,
+          "height": 131.2
+        },
+        "truth": "section_marker"
+      },
+      {
+        "id": "o78",
+        "text": "B±0.3",
+        "bbox": {
+          "x": 5583.1,
+          "y": 1202.2,
+          "width": 84.1,
+          "height": 189.2
+        },
+        "truth": null
+      },
+      {
+        "id": "o94",
+        "text": "A",
+        "bbox": {
+          "x": 5705.8,
+          "y": 998.1,
+          "width": 91.8,
+          "height": 222.3
+        },
+        "truth": "not_a_letter"
+      },
+      {
+        "id": "o95",
+        "text": "C",
+        "bbox": {
+          "x": 1318.4,
+          "y": 1848.5,
+          "width": 148.7,
+          "height": 126.0
+        },
+        "truth": "not_a_letter"
+      },
+      {
+        "id": "o112",
+        "text": "A",
+        "bbox": {
+          "x": 3856.3,
+          "y": 4092.7,
+          "width": 115.4,
+          "height": 81.6
+        },
+        "truth": "not_a_letter"
+      }
+    ]
+  },
+  "drawing_labels": {
+    "note": "Every letter dimension label printed in the views, hand-counted.",
+    "total": 23,
+    "per_view": {
+      "STANDARD CRIMP": [
+        "K±0.5",
+        "H",
+        "G",
+        "F",
+        "A±0.3",
+        "C±0.3",
+        "B±0.3",
+        "E±0.3",
+        "D_DR",
+        "D_ISO"
+      ],
+      "SINGLE WIRE SEAL": [
+        "K±0.5",
+        "H",
+        "G",
+        "F",
+        "A±0.3",
+        "C±0.3",
+        "B±0.3",
+        "E±0.3",
+        "D_DR",
+        "D_ISO"
+      ],
+      "SERRATION DESIGN 0.2-0.5": [
+        "H",
+        "G",
+        "F"
+      ]
+    },
+    "section_identifiers": 12
+  }
+}

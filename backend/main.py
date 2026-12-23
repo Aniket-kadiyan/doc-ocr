@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import re
+import time
 from enum import Enum
 from functools import partial
 from threading import Lock, Thread
@@ -56,6 +57,7 @@ from gdt_routes import router as gdt_router
 from inference_gate import inference_priority
 from ocr_capacity import build_ocr_capacity_status
 from ocr_pipeline import get_pipeline
+import reference_vlm
 from page_layout import analyze_page_layout
 from page_layout_cache import PageLayoutCache
 import run_report
@@ -1294,9 +1296,45 @@ async def read_reference_points(
             "in the coordinates the drawing's annotations already use"
         ),
     ),
+    region: str = Form(
+        "",
+        description=(
+            "OCR_VLM_REFERENCE_ENABLED only: JSON {x, y, width, height} in "
+            "annotation coordinates, the table region the inspector drew"
+        ),
+    ),
+    table_kind: str = Form(
+        "",
+        description=(
+            "OCR_VLM_REFERENCE_ENABLED only: what the inspector says the drawn "
+            "region is (dimension_table, coordinate_table, parts_list, other)"
+        ),
+    ),
+    candidate_id: str = Form(
+        "",
+        description=(
+            "OCR_VLM_REFERENCE_ENABLED only: read this detected candidate, "
+            "which the inspector picked"
+        ),
+    ),
+    detections: str = Form(
+        "",
+        description=(
+            "OCR_VLM_REFERENCE_ENABLED only: JSON [{id, text, bbox}] in "
+            "annotation coordinates — the page's letter-label detections, "
+            "judged against the geometry around them"
+        ),
+    ),
 ) -> dict[str, Any]:
     """
     Read the sheet's coordinate reference table and locate its point names.
+
+    With OCR_VLM_REFERENCE_ENABLED on, the page also goes through
+    :mod:`reference_vlm`: candidate tables are detected and classified, the
+    reference table is read cell by cell, and the response gains an
+    ``analysis`` block (candidates, dimension tables, validation). Every field
+    of the response above stays as it is; with the flag off, this route is
+    exactly the PaddleOCR coordinate-table pass.
 
     Separate from /ocr/scan-jobs because nothing here is a dimension: the
     result is one table of named points plus every place those names are
@@ -1312,11 +1350,6 @@ async def read_reference_points(
     scale = display_scale if display_scale > 0 else 1.0
     raw = await file.read()
     image = Image.open(io.BytesIO(raw)).convert("RGB")
-    # Off the event loop. This is tens of seconds of blocking CPU on a sheet
-    # rendered for point names, and run inline it stops the server answering
-    # anything — including the progress polls of the scan that just finished
-    # and asked for this, which then looks like the app has hung.
-    result = await run_in_threadpool(get_pipeline().reference_points, image)
 
     def box(layout: Any) -> dict[str, float]:
         return {
@@ -1326,6 +1359,24 @@ async def read_reference_points(
             "height": round(layout.height / scale, 1),
         }
 
+    # Off the event loop. This is tens of seconds of blocking CPU on a sheet
+    # rendered for point names, and run inline it stops the server answering
+    # anything — including the progress polls of the scan that just finished
+    # and asked for this, which then looks like the app has hung.
+    extra: dict[str, Any] = {}
+    if reference_vlm.enabled():
+        drawn = _reference_region(region, scale)
+        kind = table_kind.strip() or None
+        if kind is not None and kind not in reference_vlm.INSPECTOR_KINDS:
+            raise HTTPException(status_code=422, detail=f"Unknown table kind {kind!r}")
+        sent = _reference_detections(detections, scale)
+        result, analysis = await run_in_threadpool(
+            _vlm_reference_points, image, drawn, kind, candidate_id.strip() or None, sent
+        )
+        extra["analysis"] = reference_vlm.serialize_analysis(analysis, box)
+    else:
+        result = await run_in_threadpool(get_pipeline().reference_points, image)
+
     table = result["table"]
     if table is None:
         return {
@@ -1333,6 +1384,7 @@ async def read_reference_points(
             "tableCount": result["table_count"],
             "table": None,
             "unmatchedSymbols": [],
+            **extra,
         }
 
     markers_by_symbol: dict[str, list[dict[str, Any]]] = {}
@@ -1374,7 +1426,119 @@ async def read_reference_points(
         "unmatchedSymbols": [
             point["symbol"] for point in points if not point["markers"]
         ],
+        **extra,
     }
+
+
+def _reference_region(region: str, scale: float) -> Any:
+    """The inspector's drawn region, from annotation to submitted pixels."""
+
+    from page_layout import LayoutBox
+
+    if not region.strip():
+        return None
+    try:
+        data = json.loads(region)
+        x, y = float(data["x"]) * scale, float(data["y"]) * scale
+        width, height = float(data["width"]) * scale, float(data["height"]) * scale
+    except (ValueError, TypeError, KeyError) as error:
+        raise HTTPException(status_code=422, detail=f"Invalid region: {error}") from error
+    if width < 4 or height < 4:
+        raise HTTPException(status_code=422, detail="The drawn region is too small to hold a table")
+    return LayoutBox(int(round(x)), int(round(y)), int(round(width)), int(round(height)))
+
+
+def _reference_detections(raw: str, scale: float) -> list[Any]:
+    """The client's letter-label detections, from annotation to page pixels."""
+
+    from page_layout import LayoutBox
+
+    if not raw.strip():
+        return []
+    try:
+        items = json.loads(raw)
+        if not isinstance(items, list):
+            raise ValueError("expected a list")
+        return [
+            reference_vlm.Detection(
+                id=str(item["id"]),
+                text=str(item.get("text", "")),
+                box=LayoutBox(
+                    int(round(float(item["bbox"]["x"]) * scale)),
+                    int(round(float(item["bbox"]["y"]) * scale)),
+                    max(1, int(round(float(item["bbox"]["width"]) * scale))),
+                    max(1, int(round(float(item["bbox"]["height"]) * scale))),
+                ),
+            )
+            for item in items[:2000]
+        ]
+    except (ValueError, TypeError, KeyError) as error:
+        raise HTTPException(status_code=422, detail=f"Invalid detections: {error}") from error
+
+
+def _vlm_reference_points(
+    image: Image.Image,
+    region: Any,
+    kind: str | None,
+    candidate_id: str | None,
+    detections: list[Any] | None = None,
+):
+    """The model-backed reference pass, shaped like the PaddleOCR one.
+
+    Coordinate tables stay with the existing PaddleOCR pass: on an automatic
+    read that pass runs whenever the page has no dimension table or the model
+    found a coordinate table, and its result wins when it finds one. A model
+    reading of a coordinate table is used only where that pass finds none —
+    there is no real coordinate sheet yet to show the model reads them as
+    well, so it must not replace a reading the app already makes.
+    """
+
+    pipeline = get_pipeline()
+    config = reference_vlm.connection()
+    analysis = reference_vlm.analyze_page(
+        image,
+        paddle_cells=pipeline._read_table_cells,
+        config=config,
+        region=region,
+        kind_hint=kind,
+        candidate_id=candidate_id,
+    )
+    page = image.convert("RGB")
+    started = time.perf_counter()
+    analysis.letter_evidence = reference_vlm.letter_evidence(page, detections or [])
+    analysis.usage.time("letters", started)
+    # Labels the scan did not box or read, found from the table's own headings.
+    selected = next(
+        (t for t in analysis.dimension_tables if t.candidate_id == analysis.selected_candidate_id), None
+    )
+    if selected is not None and config is not None:
+        started = time.perf_counter()
+        analysis.found_labels = reference_vlm.find_labels(
+            page,
+            selected,
+            [candidate.bbox for candidate in analysis.candidates],
+            detections or [],
+            config,
+            analysis.usage,
+        )
+        analysis.usage.time("labels", started)
+    table_count = len(analysis.candidates)
+    automatic = region is None and candidate_id is None
+    if automatic and (analysis.coordinate_table is not None or not analysis.dimension_tables):
+        started = time.perf_counter()
+        legacy = pipeline.reference_points(page)
+        analysis.usage.time("paddle_coordinates", started)
+        if legacy["table"] is not None:
+            if analysis.status in ("needs_selection", "no_structure"):
+                analysis.status, analysis.message = "found", ""
+            analysis.coordinate_source = "paddleocr"
+            return legacy, analysis
+    if analysis.coordinate_table is not None:
+        markers = pipeline.reference_markers(
+            page, analysis.coordinate_table, [candidate.bbox for candidate in analysis.candidates]
+        )
+        return {"table": analysis.coordinate_table, "markers": markers, "table_count": table_count}, analysis
+    return {"table": None, "markers": [], "table_count": table_count}, analysis
 
 
 @app.post("/ocr/text-layer", dependencies=protected_request)

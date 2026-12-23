@@ -9,6 +9,10 @@ import {
 import { normalizePageReferenceTables } from "@/lib/referenceValues";
 import type { PageReferenceTable } from "@/types/referencePoint";
 import {
+  normalizePageReferenceAnalyses,
+  type PageReferenceAnalysis,
+} from "@/lib/referenceAnalysis";
+import {
   normalizeBalloonStyleSelection,
 } from "@/lib/balloonStyle";
 import type { BalloonStyleSelection } from "@/types/balloonStyle";
@@ -31,6 +35,13 @@ export interface ProjectRecord {
   metadata?: DocumentMetadata;
   /** Optional for compatibility with projects saved before reference support. */
   referenceTables?: PageReferenceTable[];
+  /**
+   * Model-backed reference analyses (OCR_VLM_REFERENCE_ENABLED), one per page,
+   * with the inspector's review of each. Optional: absent on every project
+   * saved before them and on every project read with the flag off. Not an
+   * indexed field, so no Dexie schema version is needed.
+   */
+  referenceAnalyses?: PageReferenceAnalysis[];
   /** Optional for compatibility with projects saved before selectable balloons. */
   balloonStyle?: BalloonStyleSelection;
   /** Optional for compatibility with projects saved before page rotation. */
@@ -165,6 +176,17 @@ export async function saveProjectReferenceTables(
 ): Promise<void> {
   await db.projects.update(projectId, {
     referenceTables: normalizePageReferenceTables(referenceTables),
+    updatedAt: Date.now(),
+  });
+}
+
+/** Replace the model-backed reference analyses for every project page. */
+export async function saveProjectReferenceAnalyses(
+  projectId: string,
+  referenceAnalyses: readonly PageReferenceAnalysis[]
+): Promise<void> {
+  await db.projects.update(projectId, {
+    referenceAnalyses: normalizePageReferenceAnalyses(referenceAnalyses),
     updatedAt: Date.now(),
   });
 }

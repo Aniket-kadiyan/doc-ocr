@@ -202,6 +202,24 @@ export function AnnotationPopup({
             </div>
           )}
 
+          {pending.reference && (
+            <div className="rounded-lg border border-teal-300 bg-teal-50 px-3 py-2 text-xs text-teal-900">
+              <div className="font-medium uppercase tracking-wide text-teal-700">
+                Reference table · column {pending.reference.label}
+              </div>
+              {pending.reference.value !== null ? (
+                <div className="mt-1">
+                  <span className="font-mono text-base font-semibold">
+                    {pending.reference.value}
+                  </span>{" "}
+                  for {pending.reference.partNumber}
+                </div>
+              ) : (
+                <div className="mt-1">No value taken from the table yet.</div>
+              )}
+            </div>
+          )}
+
           <div>
             <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
               Value

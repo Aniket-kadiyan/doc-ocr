@@ -308,7 +308,7 @@ describe("project and integration exports", () => {
       bundle.projectName
     );
 
-    expect(bundle.version).toBe(6);
+    expect(bundle.version).toBe(7);
     expect(bundle.scanCandidates).toEqual([retainedCandidate]);
     expect(exported.items).toHaveLength(values.length);
     expect(JSON.stringify(exported)).not.toContain("candidate-1");

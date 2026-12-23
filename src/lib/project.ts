@@ -1,3 +1,7 @@
+import {
+  normalizePageReferenceAnalyses,
+  type PageReferenceAnalysis,
+} from "@/lib/referenceAnalysis";
 import type { Annotation } from "@/types/annotation";
 import type { ScanCandidate } from "@/types/scanCandidate";
 import { collectNotePoints } from "@/lib/notes";
@@ -26,7 +30,9 @@ import type { PageRotations } from "@/types/pageRotation";
  * project data.
  */
 export const PROJECT_FORMAT = "doc-ocr-box.project";
-export const PROJECT_VERSION = 6;
+export const PROJECT_VERSION = 7;
+/** Version of the `referenceAnalysis` block inside a project file. */
+export const REFERENCE_ANALYSIS_SCHEMA_VERSION = 1;
 
 export interface ProjectSource {
   fileName: string;
@@ -333,6 +339,15 @@ export interface ProjectBundle {
   metadata: DocumentMetadata;
   /** One detected coordinate-reference table per page. */
   referenceTables: PageReferenceTable[];
+  /**
+   * Model-backed reference analyses with the inspector's review of each
+   * (project version 7+). Versioned on its own, so the shape can change
+   * without breaking older readers; absent from older files.
+   */
+  referenceAnalysis?: {
+    schemaVersion: typeof REFERENCE_ANALYSIS_SCHEMA_VERSION;
+    pages: PageReferenceAnalysis[];
+  };
   /** Registry key only. SVG artwork remains deployment-owned. */
   balloonStyle: BalloonStyleSelection;
   /** Clockwise rotation per 1-based page; omitted pages are 0 degrees. */
@@ -419,6 +434,7 @@ export function buildProjectBundle(args: {
   scanCandidates?: ScanCandidate[];
   metadata?: Partial<DocumentMetadata> | null;
   referenceTables?: readonly PageReferenceTable[];
+  referenceAnalyses?: readonly PageReferenceAnalysis[];
   balloonStyle?: Partial<BalloonStyleSelection> | null;
   pageRotations?: PageRotations;
   savedAt: number;
@@ -433,6 +449,10 @@ export function buildProjectBundle(args: {
     scanCandidates: args.scanCandidates ?? [],
     metadata: normalizeDocumentMetadata(args.metadata),
     referenceTables: normalizePageReferenceTables(args.referenceTables ?? []),
+    referenceAnalysis: {
+      schemaVersion: REFERENCE_ANALYSIS_SCHEMA_VERSION,
+      pages: normalizePageReferenceAnalyses(args.referenceAnalyses ?? []),
+    },
     balloonStyle: normalizeBalloonStyleSelection(args.balloonStyle),
     pageRotations: normalizePageRotations(args.pageRotations),
   };
@@ -465,6 +485,16 @@ export function parseProjectBundle(text: string): ProjectBundle {
     referenceTables: normalizePageReferenceTables(
       Array.isArray(b.referenceTables) ? b.referenceTables : []
     ),
+    referenceAnalysis: {
+      schemaVersion: REFERENCE_ANALYSIS_SCHEMA_VERSION,
+      // A shape this build does not know is left out, not misread; the rest
+      // of the project still opens.
+      pages:
+        b.referenceAnalysis?.schemaVersion === REFERENCE_ANALYSIS_SCHEMA_VERSION &&
+        Array.isArray(b.referenceAnalysis.pages)
+          ? normalizePageReferenceAnalyses(b.referenceAnalysis.pages)
+          : [],
+    },
     balloonStyle: normalizeBalloonStyleSelection(b.balloonStyle),
     pageRotations: normalizePageRotations(b.pageRotations),
   };

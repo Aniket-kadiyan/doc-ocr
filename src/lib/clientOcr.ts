@@ -4,6 +4,7 @@
  */
 
 import type { BBox, OCRResult } from "@/types/annotation";
+import type { ReferenceReadRequest } from "@/types/referencePoint";
 import type {
   RunScanJobOptions,
   ScanJobResult,
@@ -125,7 +126,8 @@ export async function runPageTitleFields(
  */
 export async function runPageReferencePoints(
   pageCanvas: HTMLCanvasElement,
-  displayScale = 1
+  displayScale = 1,
+  request: ReferenceReadRequest = {}
 ) {
   apiHealth = await checkOcrApiHealth();
   if (!apiHealth.available) {
@@ -133,7 +135,7 @@ export async function runPageReferencePoints(
       "PaddleOCR API is not running. Start it with: uvicorn main:app --reload --port 8000"
     );
   }
-  return runReferencePoints(pageCanvas, displayScale);
+  return runReferencePoints(pageCanvas, displayScale, request);
 }
 
 export async function runAutoBalloonScan(

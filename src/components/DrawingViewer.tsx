@@ -14,6 +14,7 @@ import {
   Image as KonvaImage,
   Rect,
   Text,
+  Transformer,
 } from "react-konva";
 import type Konva from "konva";
 import { v4 as uuidv4 } from "uuid";
@@ -79,6 +80,7 @@ import {
   saveProject,
   saveProjectMetadata,
   saveProjectReferenceTables,
+  saveProjectReferenceAnalyses,
   saveProjectBalloonStyle,
   saveProjectPageRotations,
   saveProjectCadFrame,
@@ -101,6 +103,36 @@ import {
 } from "@/components/ReferenceMarker";
 import { layoutReferenceTags } from "@/lib/referenceTagLayout";
 import { ReferencePanel } from "@/components/ReferencePanel";
+import {
+  KIND_LABELS,
+  ReferenceAnalysisPanel,
+  type PendingReferenceRegion,
+} from "@/components/ReferenceAnalysisPanel";
+import {
+  activeDimensionTable,
+  correctCell,
+  dismissCandidate,
+  mergeReferenceAnalysis,
+  normalizePageReferenceAnalyses,
+  remapDetectionIds,
+  replacePageAnalysis,
+  selectPart,
+  setActiveTable,
+  setGeneralTolerance,
+  setManualLink,
+  transformedRegion,
+  type PageReferenceAnalysis,
+  type ReferenceReadKind,
+} from "@/lib/referenceAnalysis";
+import {
+  allReferenceLinks,
+  columnCellBoxes,
+  foundLabelCandidates,
+  letterDetectionsToJudge,
+  linkDetections,
+  referenceDetections,
+  type ReferenceLink,
+} from "@/lib/referenceLinks";
 import { referenceColor } from "@/lib/referenceColors";
 import { Toolbar } from "@/components/Toolbar";
 import { Sidebar } from "@/components/Sidebar";
@@ -133,7 +165,12 @@ import type {
   ScanProgress,
   ScanScopeKind,
 } from "@/types/scanJob";
-import type { PageReferenceTable } from "@/types/referencePoint";
+import type {
+  InspectorTableKind,
+  PageReferenceTable,
+  ReferencePointsResult,
+  ReferenceReadRequest,
+} from "@/types/referencePoint";
 import type { ScanCandidate } from "@/types/scanCandidate";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useBalloonStyle } from "@/components/BalloonStyleProvider";
@@ -255,6 +292,7 @@ export function DrawingViewer() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const loadProjectInputRef = useRef<HTMLInputElement>(null);
   const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const viewerScrollRef = useRef<HTMLDivElement | null>(null);
   /** Original drawing bytes, kept so a saved project can embed them. */
   const sourceFileRef = useRef<ProjectSource | null>(null);
   // The ref feeds scans; this copy is what the toolbar shows.
@@ -363,6 +401,23 @@ export function DrawingViewer() {
     string | null
   >(null);
   const [findingReferencePoints, setFindingReferencePoints] = useState(false);
+  // Model-backed reference analyses (server flag OCR_VLM_REFERENCE_ENABLED);
+  // empty, and every control below hidden, while the server does not run it.
+  const [referenceAnalyses, setReferenceAnalyses] = useState<
+    PageReferenceAnalysis[]
+  >([]);
+  const referenceAnalysesRef = useRef<PageReferenceAnalysis[]>([]);
+  const [focusedReferenceCandidateId, setFocusedReferenceCandidateId] =
+    useState<string | null>(null);
+  const [selectedReferenceLinkId, setSelectedReferenceLinkId] = useState<
+    string | null
+  >(null);
+  const [isSelectingReferenceRegion, setIsSelectingReferenceRegion] =
+    useState(false);
+  const [pendingReferenceRegion, setPendingReferenceRegion] =
+    useState<PendingReferenceRegion | null>(null);
+  const pendingReferenceRectRef = useRef<Konva.Rect | null>(null);
+  const pendingReferenceTransformerRef = useRef<Konva.Transformer | null>(null);
   // GD&T recognition is presentation-only: it never writes into the
   // annotation store, so it lives in component state beside the reference
   // table rather than in the project.
@@ -456,6 +511,57 @@ export function DrawingViewer() {
   // colour: the row keeps its hue whether or not its name was found.
   const referenceTable =
     referenceTables.find((table) => table.page === currentPage) ?? null;
+  const pageReferenceAnalysis =
+    referenceAnalyses.find((record) => record.page === currentPage) ?? null;
+  const pageDimensionTable = activeDimensionTable(pageReferenceAnalysis);
+  const pageReferenceDetections = pageReferenceAnalysis
+    ? referenceDetections(annotations, scanCandidates, currentPage)
+    : [];
+  // Recomputed from the stored decisions on every render: a part change, a
+  // corrected cell or a new detection re-links at once.
+  const referenceLinkResult =
+    pageReferenceAnalysis && pageDimensionTable
+      ? linkDetections({
+          table: pageDimensionTable,
+          review: pageReferenceAnalysis.review,
+          detections: pageReferenceDetections,
+          letterEvidence: pageReferenceAnalysis.analysis.letterEvidence ?? [],
+          tableRegions: pageReferenceAnalysis.analysis.candidates.map(
+            (candidate) => candidate.bbox
+          ),
+          foundLabels: pageReferenceAnalysis.analysis.foundLabels ?? [],
+        })
+      : null;
+  // The link picked in the panel, else the one for the box clicked on the
+  // drawing: clicking a label shows its table cell.
+  const clickedDetectionId = selectedScanCandidateId ?? selectedId;
+  const selectedReferenceLink =
+    referenceLinkResult?.links.find(
+      (link) => link.id === selectedReferenceLinkId
+    ) ??
+    referenceLinkResult?.links.find(
+      (link) => link.columnId && link.detectionId === clickedDetectionId
+    ) ??
+    null;
+  // The selected link's whole column — every part's value — and every label
+  // on the page that names the same column.
+  const selectedColumnCells =
+    selectedReferenceLink?.columnId && pageDimensionTable
+      ? columnCellBoxes(pageDimensionTable, selectedReferenceLink.columnId)
+      : [];
+  const selectedColumnLabels = selectedReferenceLink?.columnId
+    ? (referenceLinkResult?.links ?? []).filter(
+        (link) =>
+          link.columnId === selectedReferenceLink.columnId &&
+          link.id !== selectedReferenceLink.id
+      )
+    : [];
+  const showReferenceCandidates =
+    pageReferenceAnalysis !== null &&
+    (focusedReferenceCandidateId !== null ||
+      isSelectingReferenceRegion ||
+      !pageReferenceAnalysis.review.activeCandidateId ||
+      !pageReferenceAnalysis.review.confirmed);
   const pageReferencePoints = referenceTable
     ? referenceTable.points.map((point, index) => ({ point, index }))
     : [];
@@ -521,6 +627,24 @@ export function DrawingViewer() {
       await saveProjectReferenceTables(targetProjectId, normalized);
     },
     [replaceReferenceTables]
+  );
+
+  const replaceReferenceAnalyses = useCallback(
+    (next: readonly PageReferenceAnalysis[]) => {
+      const normalized = normalizePageReferenceAnalyses(next);
+      referenceAnalysesRef.current = normalized;
+      setReferenceAnalyses(normalized);
+      return normalized;
+    },
+    []
+  );
+
+  const persistReferenceAnalyses = useCallback(
+    async (next: readonly PageReferenceAnalysis[], targetProjectId: string) => {
+      const normalized = replaceReferenceAnalyses(next);
+      await saveProjectReferenceAnalyses(targetProjectId, normalized);
+    },
+    [replaceReferenceAnalyses]
   );
 
   /**
@@ -827,11 +951,13 @@ export function DrawingViewer() {
     setAnnotations(migration.annotations);
     restoreScanCandidates(storedCandidates);
     replaceReferenceTables(recent.referenceTables ?? []);
+    replaceReferenceAnalyses(recent.referenceAnalyses ?? []);
     await saveAnnotations(recent.id, migration.annotations);
     const warning = legacyMigrationWarning(migration.orphanLabelCount);
     if (warning) setSelectionError(warning);
   }, [
     loadSource,
+    replaceReferenceAnalyses,
     replaceReferenceTables,
     restoreScanCandidates,
     setBalloonStyleSelection,
@@ -877,6 +1003,7 @@ export function DrawingViewer() {
     setSelectedScanCandidateId(null);
     setSelectedScanSections([]);
     replaceReferenceTables([]);
+    replaceReferenceAnalyses([]);
     setEditingValueId(null);
     setIsDrawingValue(false);
     setIsSegmenting(false);
@@ -933,6 +1060,7 @@ export function DrawingViewer() {
       scanCandidates,
       metadata,
       referenceTables,
+      referenceAnalyses,
       balloonStyle: balloonStyleSelection,
       pageRotations,
       savedAt: Date.now(),
@@ -961,6 +1089,7 @@ export function DrawingViewer() {
     setSelectedScanCandidateId(null);
     setSelectedScanSections([]);
     replaceReferenceTables([]);
+    replaceReferenceAnalyses([]);
     setEditingValueId(null);
     setIsDrawingValue(false);
     setIsSegmenting(false);
@@ -987,6 +1116,7 @@ export function DrawingViewer() {
     candidateOrderRef.current = 0;
     setSelectedScanSections([]);
     replaceReferenceTables([]);
+    replaceReferenceAnalyses([]);
     setIsDrawingValue(false);
     setIsSegmenting(false);
     setActiveMetadataField(null);
@@ -1014,10 +1144,17 @@ export function DrawingViewer() {
       // Candidate ids are global Dexie primary keys. Fresh ids prevent
       // importing the same portable project twice from moving the first
       // project's candidate rows into the second one.
-      const importedCandidates = bundle.scanCandidates.map((candidate) => ({
-        ...candidate,
-        id: `${id}:${uuidv4()}`,
-      }));
+      const renamedCandidates = new Map<string, string>();
+      const importedCandidates = bundle.scanCandidates.map((candidate) => {
+        const next = `${id}:${uuidv4()}`;
+        renamedCandidates.set(candidate.id, next);
+        return { ...candidate, id: next };
+      });
+      const importedAnalyses = remapDetectionIds(
+        bundle.referenceAnalysis?.pages ?? [],
+        renamedCandidates
+      );
+      replaceReferenceAnalyses(importedAnalyses);
       setAnnotations(migration.annotations);
       restoreScanCandidates(importedCandidates);
       const warning = legacyMigrationWarning(migration.orphanLabelCount);
@@ -1032,6 +1169,7 @@ export function DrawingViewer() {
         fileBlob: srcFile,
         metadata: bundle.metadata,
         referenceTables: bundle.referenceTables,
+        referenceAnalyses: importedAnalyses,
         balloonStyle: bundle.balloonStyle,
         pageRotations: bundle.pageRotations,
         updatedAt: Date.now(),
@@ -1051,6 +1189,7 @@ export function DrawingViewer() {
   const handleSelect = useCallback(
     (id: string | null) => {
       setSelectedScanCandidateId(null);
+      setSelectedReferenceLinkId(null);
       if (!id) {
         setSelectedId(null);
         return;
@@ -1801,10 +1940,14 @@ export function DrawingViewer() {
     const nextReferences = referenceTablesRef.current.filter(
       (table) => table.page !== currentPage
     );
+    const nextAnalyses = referenceAnalysesRef.current.filter(
+      (record) => record.page !== currentPage
+    );
 
     setAnnotations(nextAnnotations);
     replaceScanCandidates(nextCandidates);
     replaceReferenceTables(nextReferences);
+    replaceReferenceAnalyses(nextAnalyses);
     setSelectedId(null);
     setSelectedScanCandidateId(null);
     setSelectedReferenceSymbol(null);
@@ -1831,6 +1974,7 @@ export function DrawingViewer() {
       saveAnnotations(projectId, nextAnnotations),
       saveScanCandidates(projectId, nextCandidates),
       saveProjectReferenceTables(projectId, nextReferences),
+      saveProjectReferenceAnalyses(projectId, nextAnalyses),
       saveProjectPageRotations(projectId, nextRotations),
     ]).catch(() => {
       setSelectionError("The rotated page could not be saved locally.");
@@ -1849,6 +1993,7 @@ export function DrawingViewer() {
     notifySuccess,
     pageRotations,
     projectId,
+    replaceReferenceAnalyses,
     replaceReferenceTables,
     replaceScanCandidates,
     setAnnotations,
@@ -1967,6 +2112,130 @@ export function DrawingViewer() {
     [currentPage, pageRotations, pdfDoc, rasterFile]
   );
 
+  /**
+   * Store one page's reference reading. An automatic read (after a scan)
+   * replaces the page's coordinate table as before; a read the inspector
+   * asked for — a drawn region or a picked candidate — only ever adds one,
+   * so reading a dimension table never removes a coordinate table.
+   */
+  const applyReferenceResult = useCallback(
+    async (
+      page: number,
+      result: ReferencePointsResult,
+      kind: ReferenceReadKind,
+      targetProjectId: string
+    ) => {
+      if (kind === "automatic" || (result.found && result.table)) {
+        await persistReferenceTables(
+          referenceTablesAfterPageResult(
+            referenceTablesRef.current,
+            page,
+            result
+          ),
+          targetProjectId
+        );
+      }
+      if (!result.analysis) return;
+      // Labels the scan never boxed become review balloons, linked like any
+      // other detection once the analysis below is stored.
+      const onPage = (box: { page: number }) => box.page === page;
+      const added = foundLabelCandidates({
+        foundLabels: result.analysis.foundLabels ?? [],
+        occupied: [
+          ...useAnnotationStore.getState().annotations.filter(onPage).map((a) => a.bbox),
+          ...scanCandidatesRef.current.filter(onPage).map((c) => c.valueBox),
+        ],
+        page,
+        idPrefix: `${targetProjectId}:${page}:label:${Date.now()}`,
+        firstOrder: candidateOrderRef.current,
+        now: Date.now(),
+      });
+      if (added.length > 0) {
+        candidateOrderRef.current += added.length;
+        const next = [...scanCandidatesRef.current, ...added];
+        replaceScanCandidates(next);
+        await saveScanCandidates(targetProjectId, next);
+      }
+      const previous = referenceAnalysesRef.current.find(
+        (record) => record.page === page
+      );
+      await persistReferenceAnalyses(
+        replacePageAnalysis(
+          referenceAnalysesRef.current,
+          mergeReferenceAnalysis(previous, page, result.analysis, kind)
+        ),
+        targetProjectId
+      );
+    },
+    [persistReferenceAnalyses, persistReferenceTables, replaceScanCandidates]
+  );
+
+  /** The page's letter-label detections as they stand now, for the server
+   * to judge against the geometry around them. */
+  const pageLetterDetections = useCallback(
+    (page: number) =>
+      letterDetectionsToJudge(
+        referenceDetections(
+          useAnnotationStore.getState().annotations,
+          scanCandidatesRef.current,
+          page
+        )
+      ),
+    []
+  );
+
+  /** Read one region or candidate the inspector chose, on the current page. */
+  const readReferenceTable = useCallback(
+    async (request: ReferenceReadRequest, kind: ReferenceReadKind) => {
+      const page = currentPage;
+      const projectAtStart = projectIdRef.current;
+      setFindingReferencePoints(true);
+      try {
+        const { canvas, displayScale } = await renderReferencePage(page);
+        const result = await runPageReferencePoints(canvas, displayScale, {
+          ...request,
+          detections: pageLetterDetections(page),
+        });
+        if (projectIdRef.current !== projectAtStart) return;
+        if (!result.analysis) {
+          setSelectionError(
+            "The OCR server is not running the model-backed reference pass (OCR_VLM_REFERENCE_ENABLED), so a table cannot be chosen by hand."
+          );
+          return;
+        }
+        await applyReferenceResult(page, result, kind, projectAtStart);
+        setPendingReferenceRegion(null);
+        setIsSelectingReferenceRegion(false);
+      } catch (error) {
+        setSelectionError(
+          error instanceof Error
+            ? `Reading the reference table failed: ${error.message}`
+            : "Reading the reference table failed."
+        );
+      } finally {
+        setFindingReferencePoints(false);
+      }
+    },
+    [applyReferenceResult, currentPage, pageLetterDetections, renderReferencePage]
+  );
+
+  /** Apply an inspector decision to the current page's record and save it. */
+  const updatePageAnalysis = useCallback(
+    (change: (record: PageReferenceAnalysis) => PageReferenceAnalysis) => {
+      const record = referenceAnalysesRef.current.find(
+        (candidate) => candidate.page === currentPage
+      );
+      if (!record) return;
+      void persistReferenceAnalyses(
+        replacePageAnalysis(referenceAnalysesRef.current, change(record)),
+        projectIdRef.current
+      ).catch(() => {
+        setSelectionError("The reference-table review could not be saved locally.");
+      });
+    },
+    [currentPage, persistReferenceAnalyses]
+  );
+
   /** Run reference detection after balloon results have already been saved. */
   const runAutomaticReferencePass = useCallback(
     async (pages: readonly number[]) => {
@@ -1983,7 +2252,9 @@ export function DrawingViewer() {
               throw new Error("The drawing changed before reference detection.");
             }
             const { canvas, displayScale } = await renderReferencePage(page);
-            const result = await runPageReferencePoints(canvas, displayScale);
+            const result = await runPageReferencePoints(canvas, displayScale, {
+              detections: pageLetterDetections(page),
+            });
             if (projectIdRef.current !== projectAtStart) {
               throw new Error("The drawing changed during reference detection.");
             }
@@ -1993,14 +2264,7 @@ export function DrawingViewer() {
             if (projectIdRef.current !== projectAtStart) {
               throw new Error("The drawing changed before references were saved.");
             }
-            await persistReferenceTables(
-              referenceTablesAfterPageResult(
-                referenceTablesRef.current,
-                page,
-                result
-              ),
-              projectAtStart
-            );
+            await applyReferenceResult(page, result, "automatic", projectAtStart);
           },
         });
 
@@ -2015,7 +2279,7 @@ export function DrawingViewer() {
         setFindingReferencePoints(false);
       }
     },
-    [persistReferenceTables, renderReferencePage]
+    [applyReferenceResult, pageLetterDetections, renderReferencePage]
   );
 
   const finishSegmentBox = useCallback(
@@ -2245,13 +2509,48 @@ export function DrawingViewer() {
       setSelectionError(null);
       setSelectedId(null);
       setSelectedScanCandidateId(candidate.id);
+      setSelectedReferenceLinkId(null);
       if (candidate.page !== currentPage) setCurrentPage(candidate.page);
+      // A dimension label ("A±0.3") is reviewed with the table value it
+      // stands for, not as a value the scan failed to read.
+      const record =
+        referenceAnalyses.find((item) => item.page === candidate.page) ?? null;
+      const table = activeDimensionTable(record);
+      const link =
+        record && table
+          ? linkDetections({
+              table,
+              review: record.review,
+              detections: referenceDetections(
+                annotations,
+                scanCandidatesRef.current,
+                candidate.page
+              ),
+              letterEvidence: record.analysis.letterEvidence ?? [],
+              tableRegions: record.analysis.candidates.map((item) => item.bbox),
+              foundLabels: record.analysis.foundLabels ?? [],
+            }).links.find(
+              (item) => item.detectionId === candidate.id && item.columnId
+            )
+          : undefined;
       setPending({
         bbox: candidate.valueBox,
         page: candidate.page,
         source: "scan_candidate",
         reviewCandidateId: candidate.id,
-        reviewReason: candidate.reason || "Review this detected object.",
+        reviewReason: link
+          ? link.reason || "A dimension label: its value comes from the reference table."
+          : candidate.reason || "Review this detected object.",
+        ...(link
+          ? {
+              reference: {
+                label: link.label,
+                partNumber: link.partNumber,
+                value: link.value,
+                reason: link.reason,
+              },
+            }
+          : {}),
         scanCandidateState:
           candidate.state === "review" ? "review" : "other",
         ocrResult: {
@@ -2276,7 +2575,7 @@ export function DrawingViewer() {
         },
       });
     },
-    [currentPage, setCurrentPage, setPending]
+    [annotations, currentPage, referenceAnalyses, setCurrentPage, setPending]
   );
 
   const selectScanCandidate = useCallback(
@@ -2357,7 +2656,106 @@ export function DrawingViewer() {
   const isCompletingDraw = useRef(false);
 
   const drawingActive =
-    isDrawingValue || isSegmenting || activeMetadataField !== null;
+    isDrawingValue ||
+    isSegmenting ||
+    activeMetadataField !== null ||
+    (isSelectingReferenceRegion && pendingReferenceRegion === null);
+
+  /** A small rendering of a drawn region, to confirm it before reading. */
+  const regionPreview = useCallback((box: BBox): string | null => {
+    const source = sourceCanvasRef.current;
+    if (!source || box.width < 1 || box.height < 1) return null;
+    const factor = Math.min(1, 480 / box.width, 320 / box.height);
+    const preview = document.createElement("canvas");
+    preview.width = Math.max(1, Math.round(box.width * factor));
+    preview.height = Math.max(1, Math.round(box.height * factor));
+    const context = preview.getContext("2d");
+    if (!context) return null;
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, preview.width, preview.height);
+    context.drawImage(
+      source,
+      box.x,
+      box.y,
+      box.width,
+      box.height,
+      0,
+      0,
+      preview.width,
+      preview.height
+    );
+    try {
+      return preview.toDataURL("image/png");
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const finishReferenceRegion = useCallback(
+    (box: BBox) => {
+      if (box.width < MIN_BOX || box.height < MIN_BOX) return;
+      setPendingReferenceRegion({ bbox: box, previewUrl: regionPreview(box) });
+    },
+    [regionPreview]
+  );
+
+  /** The drawn rectangle after the inspector moved or resized it. */
+  const updatePendingRegionFromNode = useCallback(
+    (node: Konva.Rect) => {
+      const box = transformedRegion(
+        {
+          x: node.x(),
+          y: node.y(),
+          width: node.width(),
+          height: node.height(),
+          scaleX: node.scaleX(),
+          scaleY: node.scaleY(),
+        },
+        MIN_BOX
+      );
+      node.x(box.x);
+      node.y(box.y);
+      // The rectangle's size, not its scale, is what is stored and drawn.
+      node.scaleX(1);
+      node.scaleY(1);
+      node.width(box.width);
+      node.height(box.height);
+      setPendingReferenceRegion({ bbox: box, previewUrl: regionPreview(box) });
+    },
+    [regionPreview]
+  );
+
+  useEffect(() => {
+    const transformer = pendingReferenceTransformerRef.current;
+    if (!transformer) return;
+    const rect = pendingReferenceRectRef.current;
+    transformer.nodes(rect && pendingReferenceRegion ? [rect] : []);
+    transformer.getLayer()?.batchDraw();
+  }, [pendingReferenceRegion]);
+
+  /** Bring a box into view, zoomed to fit it with some margin. */
+  const focusDrawingBox = useCallback(
+    (box: BBox) => {
+      const container = viewerScrollRef.current;
+      if (!container || box.width <= 0 || box.height <= 0) return;
+      // Enough of the drawing around a small label to see what it labels:
+      // never closer than 200 %, never so far out that a table is a speck.
+      const fit = Math.min(
+        container.clientWidth / Math.max(box.width * 1.3, 320),
+        container.clientHeight / Math.max(box.height * 1.3, 240)
+      );
+      const next = Math.max(0.5, Math.min(2, fit));
+      setScale(next);
+      requestAnimationFrame(() => {
+        // The stage sits inside the container's 16px padding.
+        container.scrollLeft =
+          16 + (box.x + box.width / 2) * next - container.clientWidth / 2;
+        container.scrollTop =
+          16 + (box.y + box.height / 2) * next - container.clientHeight / 2;
+      });
+    },
+    [setScale]
+  );
 
   const handleMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
     const stage = e.target.getStage();
@@ -2397,13 +2795,17 @@ export function DrawingViewer() {
     isCompletingDraw.current = true;
     const box = { ...currentBoxRef.current };
     const segmenting = isSegmenting;
+    const drawingReferenceRegion =
+      isSelectingReferenceRegion && pendingReferenceRegion === null;
     const drawingValue = isDrawingValue;
     const metadataField = activeMetadataField;
     drawStartRef.current = null;
     currentBoxRef.current = null;
     setCurrentBox(null);
     try {
-      if (segmenting) {
+      if (drawingReferenceRegion) {
+        finishReferenceRegion(box);
+      } else if (segmenting) {
         await finishSegmentBox(box);
       } else if (metadataField) {
         await finishMetadataBox(box, metadataField);
@@ -2417,9 +2819,12 @@ export function DrawingViewer() {
     activeMetadataField,
     finishBox,
     finishMetadataBox,
+    finishReferenceRegion,
     finishSegmentBox,
     isSegmenting,
     isDrawingValue,
+    isSelectingReferenceRegion,
+    pendingReferenceRegion,
   ]);
 
   useEffect(() => {
@@ -2595,6 +3000,11 @@ export function DrawingViewer() {
         canSaveProject={konvaImage !== null}
         isCadDrawingOpen={cadFile !== null}
         referenceTables={referenceTables}
+        dimensionReferences={allReferenceLinks(
+          referenceAnalyses,
+          annotations,
+          scanCandidates
+        )}
         scanCandidates={scanCandidates}
         fileName={openFileName}
       />
@@ -2619,6 +3029,7 @@ export function DrawingViewer() {
             </div>
           )}
           <div
+            ref={viewerScrollRef}
             className="flex-1 overflow-auto p-4"
             onMouseDown={(event) => {
               if (event.target === event.currentTarget && !drawingActive) {
@@ -2822,6 +3233,135 @@ export function DrawingViewer() {
                       />
                     )}
 
+                    {showReferenceCandidates &&
+                      pageReferenceAnalysis?.analysis.candidates.map(
+                        (candidate) => {
+                          const review = pageReferenceAnalysis.review;
+                          const active = review.activeCandidateId === candidate.id;
+                          const focused =
+                            focusedReferenceCandidateId === candidate.id;
+                          const dismissed =
+                            review.rejectedCandidateIds.includes(candidate.id) ||
+                            review.irrelevantCandidateIds.includes(candidate.id);
+                          const color = active
+                            ? "#0d9488"
+                            : focused
+                              ? "#2563eb"
+                              : "#d97706";
+                          return (
+                            <Group
+                              key={`reference-candidate-${candidate.id}`}
+                              opacity={dismissed ? 0.35 : 1}
+                              listening={!drawingActive}
+                              onClick={() =>
+                                setFocusedReferenceCandidateId((current) =>
+                                  current === candidate.id ? null : candidate.id
+                                )
+                              }
+                            >
+                              <Rect
+                                {...candidate.bbox}
+                                stroke={color}
+                                strokeWidth={(focused || active ? 3 : 2) / scale}
+                                dash={active ? undefined : [10 / scale, 5 / scale]}
+                                fill={color}
+                                opacity={focused ? 0.12 : 0.05}
+                              />
+                              <Rect
+                                x={candidate.bbox.x}
+                                y={candidate.bbox.y - 18 / scale}
+                                width={
+                                  (candidate.id.length +
+                                    (KIND_LABELS[candidate.kind] ?? "").length +
+                                    3) *
+                                  7 /
+                                  scale
+                                }
+                                height={17 / scale}
+                                fill={color}
+                                cornerRadius={2 / scale}
+                              />
+                              <Text
+                                x={candidate.bbox.x + 4 / scale}
+                                y={candidate.bbox.y - 15 / scale}
+                                text={`${candidate.id} · ${KIND_LABELS[candidate.kind] ?? candidate.kind}`}
+                                fill="#ffffff"
+                                fontSize={12 / scale}
+                                fontStyle="bold"
+                              />
+                            </Group>
+                          );
+                        }
+                      )}
+
+                    {selectedReferenceLink && (
+                      <Group listening={false}>
+                        {selectedColumnCells.map((box, index) => (
+                          <Rect
+                            key={`column-cell-${index}`}
+                            {...box}
+                            stroke="#60a5fa"
+                            strokeWidth={1 / scale}
+                            fill="#60a5fa"
+                            opacity={0.18}
+                          />
+                        ))}
+                        {selectedColumnLabels.map((link) => (
+                          <Rect
+                            key={`column-label-${link.id}`}
+                            {...link.detectionBox}
+                            stroke="#2563eb"
+                            strokeWidth={2 / scale}
+                            dash={[6 / scale, 3 / scale]}
+                          />
+                        ))}
+                        <Rect
+                          {...selectedReferenceLink.detectionBox}
+                          stroke="#2563eb"
+                          strokeWidth={3 / scale}
+                          fill="#2563eb"
+                          opacity={0.25}
+                        />
+                        {selectedReferenceLink.cellBox && (
+                          <Rect
+                            {...selectedReferenceLink.cellBox}
+                            stroke="#2563eb"
+                            strokeWidth={3 / scale}
+                            fill="#2563eb"
+                            opacity={0.25}
+                          />
+                        )}
+                      </Group>
+                    )}
+
+                    {pendingReferenceRegion && (
+                      <>
+                        <Rect
+                          ref={pendingReferenceRectRef}
+                          {...pendingReferenceRegion.bbox}
+                          stroke="#2563eb"
+                          strokeWidth={2 / scale}
+                          dash={[8 / scale, 4 / scale]}
+                          fill="#2563eb"
+                          opacity={0.1}
+                          draggable
+                          onDragEnd={(event) =>
+                            updatePendingRegionFromNode(event.target as Konva.Rect)
+                          }
+                          onTransformEnd={(event) =>
+                            updatePendingRegionFromNode(event.target as Konva.Rect)
+                          }
+                        />
+                        <Transformer
+                          ref={pendingReferenceTransformerRef}
+                          rotateEnabled={false}
+                          keepRatio={false}
+                          ignoreStroke
+                          anchorSize={9}
+                        />
+                      </>
+                    )}
+
                     {currentBox && (
                       <Rect
                         x={currentBox.x}
@@ -2887,14 +3427,99 @@ export function DrawingViewer() {
 
         <Sidebar
           referencePanel={
-            referenceTable ? (
-              <ReferencePanel
-                table={referenceTable}
-                selectedSymbol={selectedReferenceSymbol}
-                disabled={isProcessing}
-                onSelect={setSelectedReferenceSymbol}
-                onClear={clearReferencePoints}
-              />
+            referenceTable || pageReferenceAnalysis ? (
+              <>
+                {referenceTable && (
+                  <ReferencePanel
+                    table={referenceTable}
+                    selectedSymbol={selectedReferenceSymbol}
+                    disabled={isProcessing}
+                    onSelect={setSelectedReferenceSymbol}
+                    onClear={clearReferencePoints}
+                  />
+                )}
+                {pageReferenceAnalysis && (
+                  <ReferenceAnalysisPanel
+                    record={pageReferenceAnalysis}
+                    links={referenceLinkResult}
+                    detections={pageReferenceDetections}
+                    busy={isProcessing || findingReferencePoints}
+                    drawingRegion={isSelectingReferenceRegion}
+                    pendingRegion={pendingReferenceRegion}
+                    focusedCandidateId={focusedReferenceCandidateId}
+                    selectedLinkId={selectedReferenceLinkId}
+                    pageSize={stageSize}
+                    onFocusCandidate={(id) => {
+                      setFocusedReferenceCandidateId(id);
+                      const candidate = pageReferenceAnalysis.analysis.candidates.find(
+                        (item) => item.id === id
+                      );
+                      if (candidate) focusDrawingBox(candidate.bbox);
+                    }}
+                    onUseCandidate={(id) => {
+                      const { analysis } = pageReferenceAnalysis;
+                      const read =
+                        analysis.dimensionTables.some(
+                          (table) => table.candidateId === id
+                        ) || analysis.coordinateCandidateId === id;
+                      if (read) {
+                        updatePageAnalysis((record) => setActiveTable(record, id));
+                      } else if (id.startsWith("M")) {
+                        // A drawn region is not a server candidate: draw again.
+                        setPendingReferenceRegion(null);
+                        setIsSelectingReferenceRegion(true);
+                      } else {
+                        void readReferenceTable({ candidateId: id }, "candidate");
+                      }
+                    }}
+                    onDismissCandidate={(id, reason) =>
+                      updatePageAnalysis((record) =>
+                        dismissCandidate(record, id, reason)
+                      )
+                    }
+                    onStartRegion={() => {
+                      setIsDrawingValue(false);
+                      setIsSegmenting(false);
+                      setActiveMetadataField(null);
+                      setPendingReferenceRegion(null);
+                      setIsSelectingReferenceRegion(true);
+                    }}
+                    onCancelRegion={() => {
+                      setPendingReferenceRegion(null);
+                      setIsSelectingReferenceRegion(false);
+                    }}
+                    onConfirmRegion={(kind: InspectorTableKind) => {
+                      if (!pendingReferenceRegion) return;
+                      void readReferenceTable(
+                        { region: pendingReferenceRegion.bbox, tableKind: kind },
+                        "region"
+                      );
+                    }}
+                    onSelectPart={(rowId) =>
+                      updatePageAnalysis((record) => selectPart(record, rowId))
+                    }
+                    onCorrectCell={(cellId, value) =>
+                      updatePageAnalysis((record) =>
+                        correctCell(record, cellId, value)
+                      )
+                    }
+                    onSelectLink={(link: ReferenceLink | null) => {
+                      setSelectedReferenceLinkId(link?.id ?? null);
+                      if (link) focusDrawingBox(link.detectionBox);
+                    }}
+                    onManualLink={(detectionId, columnId) =>
+                      updatePageAnalysis((record) =>
+                        setManualLink(record, detectionId, columnId)
+                      )
+                    }
+                    onGeneralTolerance={(value) =>
+                      updatePageAnalysis((record) =>
+                        setGeneralTolerance(record, value)
+                      )
+                    }
+                  />
+                )}
+              </>
             ) : null
           }
           gdtPanel={

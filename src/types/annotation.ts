@@ -170,4 +170,12 @@ export interface PendingSelection {
   reviewCandidateId?: string;
   reviewReason?: string;
   scanCandidateState?: "review" | "other";
+  /** The detection is a dimension label ("A±0.3"): the reference-table
+   * column it names and the selected part's value in it. */
+  reference?: {
+    label: string;
+    partNumber: string | null;
+    value: string | null;
+    reason: string;
+  };
 }

@@ -29,6 +29,7 @@ from PIL import Image
 
 import callout_detector
 import scan_debug
+import vlm_reader  # VLM experiment
 from callout_lines import read_callout_lines, text_boxes
 from phi_detector import TOPO_ACCEPT as PHI_TOPOLOGY_ACCEPT, detect_phi_topology
 from feature_classifier import classify_feature
@@ -108,6 +109,10 @@ HARD_EXCLUSION_RULES = frozenset(
 
 # A comma between two digits: the decimal mark on European drawings.
 _DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
+# GOST sheets star a dimension that a note explains ("R1*"); the reader gives
+# the star back as "*" or as "°". A radius has no degrees, so either is the
+# note mark, not part of the value.
+_STARRED_RADIUS = re.compile(r"^(R\d+(?:\.\d+)?)\s*[*°]$")
 
 
 # A value that starts with a digit; a leading 0 before another digit is the
@@ -802,15 +807,23 @@ def scan_with_detector(
             cut = [callout_detector.upright_crop(detail, d) for d, _ in batch]
             views = [_right_way_up(raw, d) for raw, (d, _) in zip(cut, batch)]
             crops = [crop for crop, _settled in views]
-            reads = pipeline._recognize_page_batch(
-                crops,
-                batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
-            )
+            if vlm_reader.enabled():  # VLM experiment
+                reads = vlm_reader.read_values(pipeline, crops, [known for _crop, known in views])
+            else:
+                reads = pipeline._recognize_page_batch(
+                    crops,
+                    batch_size=PAGE_SCAN_RECOGNITION_BATCH_SIZE,
+                )
             for (detail_box, detection), read, (crop, settled), raw in zip(batch, reads, views, cut):
+                # VLM experiment: the model reads stacked deviations and
+                # several lines in its one read, so none of the re-reads
+                # below run on its reads.
+                by_vlm = vlm_reader.is_vlm_read(read)
                 read_text = str(read.get("text") or "")
                 if european_decimals:
                     read_text = _DECIMAL_COMMA.sub(".", read_text)
                 read_text = _with_diameter(read_text.strip(), crop)
+                read_text = _STARRED_RADIUS.sub(r"\1", read_text)
                 candidate = PageValueCandidate(text=read_text, bbox=detection.bbox())
                 candidates.append(candidate)
                 # Judged against the values read so far and never revisited, so
@@ -844,14 +857,16 @@ def scan_with_detector(
                         rule_name="nothing_printed",
                         reason="The detector boxed an area with no text printed in it",
                     )
-                fused = decision.accepted and (
+                fused = not by_vlm and decision.accepted and (
                     _FUSED_DEVIATION.search(read_text) is not None
                     or _SIGNED_DEVIATION.search(read_text) is not None
                     or _two_rows(read_text, crop)
                 )
                 # A deviation coarser than its nominal ("197.89 +56") is a
                 # stacked pair read flat, as surely as an invalid read.
-                if decision.rule_name in ("invalid_engineering_value", "implausible_deviation") or fused:
+                if not by_vlm and (
+                    decision.rule_name in ("invalid_engineering_value", "implausible_deviation") or fused
+                ):
                     restacked = _restacked(
                         pipeline, crop, read, european_decimals, turned=not settled
                     )
@@ -900,7 +915,7 @@ def scan_with_detector(
                     and "/" not in candidate.text
                 )
                 lines, texts = None, []
-                if rejected or pair_lost or worded or unsure or partial:
+                if not by_vlm and (rejected or pair_lost or worded or unsure or partial):
                     # Only the detector's upright boxes are known: the point
                     # vote that settles a turned crop misjudges two rows. An
                     # upright box that failed may be upside down (a page
@@ -1206,7 +1221,12 @@ def scan_with_detector(
     )
 
     if read_frames:
-        from gdt_pipeline import absorb_frames, attach_adjacent_text, drop_frames_inside_text
+        from gdt_pipeline import (
+            absorb_frames,
+            attach_adjacent_text,
+            drop_frames_inside_text,
+            drop_unread_empty_frames,
+        )
 
         report(
             stage="gdt",
@@ -1224,6 +1244,7 @@ def scan_with_detector(
         ]
         found_frames = frames
         frames = drop_frames_inside_text(frames, [o["bbox"] for o in candidate_outcomes])
+        frames = drop_unread_empty_frames(frames, [o["bbox"] for o in candidate_outcomes])
         if dump.active:
             kept = {id(f) for f in frames}
             dump.boxes(
@@ -1232,6 +1253,8 @@ def scan_with_detector(
                 [{"bbox": b, "label": "search"} for b, _ in frame_boxes]
                 + [{**f, "state": "frame" if id(f) in kept else "dropped"} for f in found_frames],
             )
+        if frames and vlm_reader.enabled():  # VLM experiment
+            vlm_reader.read_frames(detail, frames, 1 / to_page)
         if frames:
             attach_adjacent_text(
                 frames,

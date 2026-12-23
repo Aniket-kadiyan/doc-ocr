@@ -2390,7 +2390,6 @@ class OcrPipeline:
             extract_grid_tables,
             identify_reference_table,
         )
-        from symbol_markers import build_templates, locate_markers
 
         page = image.convert("RGB")
         tables = extract_grid_tables(page)
@@ -2420,21 +2419,35 @@ class OcrPipeline:
         if reference is None:
             return {"table": None, "markers": [], "table_count": len(tables)}
 
+        return {
+            "table": reference,
+            "markers": self.reference_markers(
+                page, reference, [table.bbox for table in tables]
+            ),
+            "table_count": len(tables),
+        }
+
+    @staticmethod
+    def reference_markers(
+        page: Image.Image,
+        reference: "ReferenceTable",
+        excluded: list["LayoutBox"],
+    ) -> list[Any]:
+        """Where a coordinate table's point names are printed in the views.
+
+        The table's own name cells are the glyph templates and its value
+        cells the counter-templates; see :mod:`symbol_markers`. ``excluded``
+        are regions never searched (the sheet's tables).
+        """
+
+        from symbol_markers import build_templates, locate_markers
+
         templates = build_templates(
             page,
             {point.symbol: point.name_box for point in reference.points},
             reference.value_boxes,
         )
-        markers = locate_markers(
-            page,
-            templates,
-            excluded=[table.bbox for table in tables],
-        )
-        return {
-            "table": reference,
-            "markers": markers,
-            "table_count": len(tables),
-        }
+        return locate_markers(page, templates, excluded=excluded)
 
     @staticmethod
     def _lines_from_boxes(

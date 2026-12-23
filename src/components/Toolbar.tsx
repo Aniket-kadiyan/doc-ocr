@@ -14,6 +14,7 @@ import {
   setScanProgressVisible,
 } from "@/lib/progressVisibility";
 import type { PageReferenceTable } from "@/types/referencePoint";
+import type { ReferenceLink } from "@/lib/referenceLinks";
 import type { ScanCandidate } from "@/types/scanCandidate";
 import type { PageRotation } from "@/types/pageRotation";
 
@@ -56,6 +57,7 @@ interface ToolbarProps {
   /** A DWG/DXF in the CAD viewer: it can be saved and cleared, not ballooned yet. */
   isCadDrawingOpen: boolean;
   referenceTables: readonly PageReferenceTable[];
+  dimensionReferences?: readonly ReferenceLink[];
   scanCandidates: readonly ScanCandidate[];
   fileName: string | null;
 }
@@ -275,6 +277,7 @@ export function Toolbar({
   canSaveProject,
   isCadDrawingOpen,
   referenceTables,
+  dimensionReferences = [],
   scanCandidates,
 }: ToolbarProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -966,6 +969,7 @@ export function Toolbar({
               <ExportPanel
                 disabled={isProcessing}
                 referenceTables={referenceTables}
+                dimensionReferences={dimensionReferences}
                 scanCandidates={scanCandidates}
               />
             </div>

@@ -2,6 +2,10 @@ import type { ProjectRecord } from "@/lib/db";
 import { PDF_RENDER_SCALE } from "@/lib/pdfLoader";
 import { limitsForExport, toleranceForExport, valueAnnotations } from "@/lib/project";
 import { buildReferenceValueRows } from "@/lib/referenceValues";
+import {
+  withDimensionReferences,
+  type ReferenceLink,
+} from "@/lib/referenceLinks";
 import type { Annotation } from "@/types/annotation";
 import type { ScanCandidate } from "@/types/scanCandidate";
 import type {
@@ -26,6 +30,8 @@ interface BuildChecksheetSnapshotArgs {
   project: ProjectRecord;
   metadata: DocumentMetadata;
   referenceTables?: readonly PageReferenceTable[];
+  /** Drawing labels linked to a dimension table (OCR_VLM_REFERENCE_ENABLED). */
+  dimensionReferences?: readonly ReferenceLink[];
   scanCandidates?: ScanCandidate[];
   balloonStyle?: BalloonStyleSelection;
 }
@@ -53,6 +59,7 @@ export function buildChecksheetCreationSnapshot({
   project,
   metadata,
   referenceTables = [],
+  dimensionReferences = [],
   scanCandidates = [],
   balloonStyle,
 }: BuildChecksheetSnapshotArgs): ChecksheetCreationSnapshot {
@@ -74,7 +81,9 @@ export function buildChecksheetCreationSnapshot({
   if (new Set(folded).size !== folded.length) {
     throw new Error("Measured-part column names must be unique.");
   }
-  const values = valueAnnotations(annotations);
+  const values = valueAnnotations(
+    withDimensionReferences(annotations, dimensionReferences)
+  );
   const references = buildReferenceValueRows(referenceTables);
   if (values.length === 0 && references.length === 0) {
     throw new Error(

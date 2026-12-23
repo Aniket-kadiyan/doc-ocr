@@ -209,6 +209,27 @@ def test_a_frame_boxed_whole_as_one_text_line_is_kept():
     assert gdt_pipeline.drop_frames_inside_text([frame], [line]) == [frame]
 
 
+def test_an_unread_frame_with_no_text_detected_in_it_is_dropped():
+    # 411-03-23 WP Shaft1: the stepped shaft body, ruled off like a frame.
+    def frame(x, state, datums=()):
+        return {
+            "bbox": {"x": x, "y": 650, "width": 377, "height": 107},
+            "gdt": {"frames": [{"tolerance": {"state": state}, "datums": list(datums)}]},
+        }
+
+    outline = frame(1297, fcf_parse.UNREADABLE)
+    faint = frame(2000, fcf_parse.UNREADABLE)
+    read = frame(3000, fcf_parse.PRESENT)
+    datum_only = frame(4000, fcf_parse.UNREADABLE, [{"label": "A"}])
+    printed_in_faint = {"x": 2100, "y": 680, "width": 90, "height": 40}
+
+    kept = gdt_pipeline.drop_unread_empty_frames(
+        [outline, faint, read, datum_only], [printed_in_faint]
+    )
+
+    assert kept == [faint, read, datum_only]
+
+
 def test_frame_text_keeps_the_tolerance_decimals_as_printed():
     frame = fcf_parse.FeatureControlFrame(id="f", bbox=(0, 0, 1, 1), page=1)
 
