@@ -2,19 +2,12 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 
-export interface ExcelExportValues {
-  partCount: number;
-  fileName: string;
-}
-
 interface ExcelExportDialogProps {
   open: boolean;
   defaultFileName: string;
   onClose: () => void;
-  onExport: (values: ExcelExportValues) => Promise<void>;
+  onExport: (fileName: string) => Promise<void>;
 }
-
-const MAX_PART_COUNT = 20;
 
 export function ExcelExportDialog({
   open,
@@ -22,14 +15,12 @@ export function ExcelExportDialog({
   onClose,
   onExport,
 }: ExcelExportDialogProps) {
-  const [partCount, setPartCount] = useState("1");
   const [fileName, setFileName] = useState(defaultFileName);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (!open) return;
-    setPartCount("1");
     setFileName(defaultFileName);
     setSubmitting(false);
     setError("");
@@ -40,28 +31,16 @@ export function ExcelExportDialog({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const normalizedFileName = fileName.trim();
-    const normalizedPartCount = Number(partCount);
 
     if (!normalizedFileName) {
       setError("Enter a file name.");
-      return;
-    }
-    if (
-      !Number.isInteger(normalizedPartCount) ||
-      normalizedPartCount < 1 ||
-      normalizedPartCount > MAX_PART_COUNT
-    ) {
-      setError(`Number of parts must be a whole number from 1 to ${MAX_PART_COUNT}.`);
       return;
     }
 
     setSubmitting(true);
     setError("");
     try {
-      await onExport({
-        partCount: normalizedPartCount,
-        fileName: normalizedFileName,
-      });
+      await onExport(normalizedFileName);
       onClose();
     } catch (reason) {
       setError(
@@ -92,11 +71,10 @@ export function ExcelExportDialog({
               id="excel-export-title"
               className="text-lg font-semibold text-slate-900"
             >
-              Export inspection checksheet
+              Export MIS-P Master
             </h2>
             <p className="mt-1 text-sm text-slate-500">
-              Creates a formatted Excel workbook with the checksheet and full
-              ballooned drawing pages.
+              Creates one inspection row per saved balloon.
             </p>
           </div>
           <button
@@ -110,23 +88,6 @@ export function ExcelExportDialog({
           </button>
         </div>
 
-        <label className="mt-5 block text-sm font-medium text-slate-700">
-          Number of parts
-          <input
-            type="number"
-            min={1}
-            max={MAX_PART_COUNT}
-            step={1}
-            value={partCount}
-            onChange={(event) => setPartCount(event.target.value)}
-            disabled={submitting}
-            className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-          />
-          <span className="mt-1 block text-xs text-slate-400">
-            Creates Part 1 through Part {partCount || "N"} reading columns.
-          </span>
-        </label>
-
         <label className="mt-4 block text-sm font-medium text-slate-700">
           File name
           <input
@@ -137,9 +98,6 @@ export function ExcelExportDialog({
             disabled={submitting}
             className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
           />
-          <span className="mt-1 block text-xs text-slate-400">
-            Used inside the workbook and for the downloaded .xlsx file.
-          </span>
         </label>
 
         {error && (

@@ -1,5 +1,6 @@
 export interface DocumentMetadata {
   partName: string;
+  partCode?: string;
   documentNumber: string;
   revisionNumber: string;
 }
@@ -27,11 +28,18 @@ export const DOCUMENT_METADATA_FIELDS: ReadonlyArray<{
   { key: "revisionNumber", label: "Revision No." },
 ];
 
+export const DRAWING_METADATA_FIELDS = [
+  { key: "partCode", label: "Part Code" },
+  ...DOCUMENT_METADATA_FIELDS,
+] as const;
+
 /** Keep persisted/imported metadata predictable while accepting old projects. */
 export function normalizeDocumentMetadata(
   metadata?: Partial<DocumentMetadata> | null
 ): DocumentMetadata {
+  const partCode = typeof metadata?.partCode === "string" ? metadata.partCode : "";
   return {
+    ...(partCode ? { partCode } : {}),
     partName:
       typeof metadata?.partName === "string" ? metadata.partName : "",
     documentNumber:

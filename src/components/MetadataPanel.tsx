@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  DOCUMENT_METADATA_FIELDS,
+  DRAWING_METADATA_FIELDS,
   type DocumentMetadata,
   type DocumentMetadataField,
 } from "@/types/documentMetadata";
@@ -32,7 +32,7 @@ export function MetadataPanel({
         are allowed.
       </p>
 
-      {DOCUMENT_METADATA_FIELDS.map(({ key, label }) => {
+      {DRAWING_METADATA_FIELDS.map(({ key, label }) => {
         const isActive = activeField === key;
         return (
           <section
@@ -52,7 +52,7 @@ export function MetadataPanel({
             <input
               id={`document-metadata-${key}`}
               type="text"
-              value={metadata[key]}
+              value={metadata[key] ?? ""}
               disabled={disabled}
               onChange={(event) => onChange(key, event.target.value)}
               className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500 disabled:cursor-not-allowed disabled:bg-slate-100"
@@ -72,7 +72,7 @@ export function MetadataPanel({
               </button>
               <button
                 type="button"
-                disabled={disabled || metadata[key] === ""}
+                disabled={disabled || !metadata[key]}
                 onClick={() => onClear(key)}
                 className="rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
               >

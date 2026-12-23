@@ -68,13 +68,19 @@ export type LabelSource = "manual" | "ocr";
  */
 export type AnnotationKind = "dimension" | "label";
 
-/** Inspection tools offered in the dimension popup's Tool dropdown (placeholder
- * set — swap for the real shop list later). */
+/** Inspection tool choices from the MIS-P Master workbook. */
 export const TOOL_OPTIONS = [
-  "Vernier Caliper",
-  "Micrometer",
-  "Height Gauge",
-  "Pressure Gauge",
+  "PUL TESTER",
+  "V.CALLIPER",
+  "PUSH PULL GAUGE",
+  "M.METER",
+  "GAUGE",
+  "V.MM",
+  "HARDNESS TESTER",
+  "VISUAL",
+  "AS PER DETAILS",
+  "MANUAL",
+  "SCALE",
 ] as const;
 
 export type ToolOption = (typeof TOOL_OPTIONS)[number];
@@ -108,6 +114,7 @@ export interface Annotation {
   method?: string;
   /** Optional inspection tool associated directly with this value. */
   tool?: string;
+  samplingPlan?: string;
   /** Legacy parent-label id, removed when an older project is normalized. */
   labelId?: string;
   /**

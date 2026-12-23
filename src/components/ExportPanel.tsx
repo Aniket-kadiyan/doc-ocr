@@ -8,10 +8,7 @@ import {
   downloadFile,
   findMalformedToleranceAnnotations,
 } from "@/lib/export";
-import {
-  downloadInspectionWorkbook,
-  type ExcelExportOptions,
-} from "@/lib/excelExport";
+import { downloadMispWorkbook } from "@/lib/mispExcelExport";
 import { createChecksheet } from "@/lib/checksheetClient";
 import { buildChecksheetCreationSnapshot } from "@/lib/checksheetSnapshot";
 import { getProject } from "@/lib/db";
@@ -22,23 +19,18 @@ import {
 } from "@/lib/project";
 import {
   canvasToPngBlob,
-  collectBalloonedPageImages,
   collectBalloonedPages,
   pagesToExport,
   renderBalloonedCanvas,
 } from "@/lib/ballooned";
 import { buildBalloonedPdf } from "@/lib/balloonedPdf";
-import { renderReferencePages } from "@/lib/referencePageExport";
 import { useAnnotationStore } from "@/store/annotationStore";
 import { useDocumentMetadataStore } from "@/store/documentMetadataStore";
 import {
   CreateChecksheetDialog,
   type CreateChecksheetValues,
 } from "@/components/CreateChecksheetDialog";
-import {
-  ExcelExportDialog,
-  type ExcelExportValues,
-} from "@/components/ExcelExportDialog";
+import { ExcelExportDialog } from "@/components/ExcelExportDialog";
 import type { PageReferenceTable } from "@/types/referencePoint";
 import type { ScanCandidate } from "@/types/scanCandidate";
 import { useBalloonStyle } from "@/components/BalloonStyleProvider";
@@ -49,45 +41,6 @@ interface ExportPanelProps {
   disabled?: boolean;
   referenceTables?: readonly PageReferenceTable[];
   scanCandidates?: readonly ScanCandidate[];
-}
-
-// async function loadCompanyLogo(): Promise<string> {
-//   const response = await fetch("/senior_flexonics_logo.jpeg");
-//   if (!response.ok) throw new Error("Could not load the Senior Flexonics logo.");
-//   const blob = await response.blob();
-//   return await new Promise<string>((resolve, reject) => {
-//     const reader = new FileReader();
-//     reader.onload = () => resolve(String(reader.result));
-//     reader.onerror = () => reject(new Error("Could not read the company logo."));
-//     reader.readAsDataURL(blob);
-//   });
-// }
-
-async function loadCompanyLogo(): Promise<string | undefined> {
-  try {
-    const response = await fetch("/ups_logo.png");
-
-    if (!response.ok) return undefined;
-
-    const blob = await response.blob();
-
-    return await new Promise<string | undefined>((resolve) => {
-      const reader = new FileReader();
-
-      reader.onload = () =>
-        resolve(
-          typeof reader.result === "string"
-            ? reader.result
-            : undefined
-        );
-
-      reader.onerror = () => resolve(undefined);
-
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return undefined;
-  }
 }
 
 export function ExportPanel({
@@ -309,56 +262,18 @@ export function ExportPanel({
   };
 
   const handleExcelDialog = () => {
-    if (!validateToleranceExpressions()) return;
     setMenuOpen(false);
     setActionStatus({ kind: "idle", message: "" });
     setExcelDialogOpen(true);
   };
 
-  const handleExcelExport = async ({
-    partCount,
-    fileName,
-  }: ExcelExportValues) => {
+  const handleExcelExport = async (fileName: string) => {
     setActionStatus({
       kind: "exporting",
-      message: "Rendering ballooned pages and generating Excel…",
+      message: "Generating MIS-P Excel workbook…",
     });
     try {
-      if (!pageCanvasProvider) {
-        throw new Error("Open a drawing first — there is nothing to export.");
-      }
-      const pages =
-        annotations.length > 0
-          ? await collectBalloonedPageImages(
-              pageCanvasProvider,
-              annotations,
-              pagesToExport(annotations, currentPage),
-              { projectName, metadata },
-              balloonArtworkImage
-                ? { style: balloonStyle, artworkImage: balloonArtworkImage }
-                : undefined
-            )
-          : [];
-      const referencePages = await renderReferencePages({
-        renderPage: pageCanvasProvider,
-        referenceTables,
-      });
-      if (pages.length === 0 && referencePages.length === 0) {
-        throw new Error("Could not render the drawing pages.");
-      }
-      const options: ExcelExportOptions = {
-        partCount,
-        fileName,
-        companyLogoDataUrl: await loadCompanyLogo(),
-        metadata,
-      };
-      const downloadedFile = await downloadInspectionWorkbook({
-        annotations,
-        pages,
-        referenceTables,
-        referencePages,
-        options,
-      });
+      const downloadedFile = await downloadMispWorkbook(annotations, metadata, fileName);
       setActionStatus({
         kind: "ok",
         message: `Downloaded ${downloadedFile}.`,
@@ -605,7 +520,7 @@ export function ExportPanel({
                     Excel
                   </span>
                   <span className="qtracx-export-option-description">
-                    Checksheet, ballooned drawing and reference worksheet.
+                    MIS-P Master worksheet with one row per saved balloon.
                   </span>
                 </button>
 

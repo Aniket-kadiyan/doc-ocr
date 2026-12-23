@@ -14,6 +14,8 @@ import { TOOL_OPTIONS, type Annotation } from "@/types/annotation";
 
 interface ValueEditorProps {
   annotation: Annotation;
+  partCode: string;
+  onPartCodeChange: (value: string) => void;
   onUpdate: (id: string, patch: Partial<Annotation>) => void;
   onDelete: (id: string) => void;
   onClose: () => void;
@@ -30,6 +32,8 @@ function savedLimits(annotation: Annotation): LimitValues | null {
 /** Edit one ballooned value and its optional checksheet metadata. */
 export function ValueEditor({
   annotation,
+  partCode,
+  onPartCodeChange,
   onUpdate,
   onDelete,
   onClose,
@@ -42,6 +46,9 @@ export function ValueEditor({
   const [label, setLabel] = useState(annotation.label ?? "");
   const [method, setMethod] = useState(annotation.method ?? "");
   const [tool, setTool] = useState(annotation.tool ?? "");
+  const [samplingPlan, setSamplingPlan] = useState(annotation.samplingPlan ?? "");
+  const [partCodeDraft, setPartCodeDraft] = useState<string | null>(null);
+  const toolOptions: readonly string[] = TOOL_OPTIONS;
   const [saving, setSaving] = useState(false);
   const valueInputRef = useRef<HTMLInputElement>(null);
 
@@ -52,6 +59,8 @@ export function ValueEditor({
     setLabel(annotation.label ?? "");
     setMethod(annotation.method ?? "");
     setTool(annotation.tool ?? "");
+    setSamplingPlan(annotation.samplingPlan ?? "");
+    setPartCodeDraft(null);
   }, [annotation.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Escape closes without saving, regardless of which editor control has
@@ -95,6 +104,9 @@ export function ValueEditor({
     // classifier, even unchanged ones, overwriting the rule engine's
     // category. Only an edited value is classified again, by the rules.
     setSaving(true);
+    if (partCodeDraft !== null && partCodeDraft.trim() !== partCode) {
+      onPartCodeChange(partCodeDraft.trim());
+    }
     const relabelled = await relabelForEdit(annotation, cleanValue, label.trim());
     setSaving(false);
     onUpdate(annotation.id, {
@@ -108,6 +120,7 @@ export function ValueEditor({
       label: relabelled.label,
       method: method.trim() || undefined,
       tool: tool || undefined,
+      samplingPlan: samplingPlan.trim() || undefined,
     });
     onClose();
   };
@@ -118,7 +131,7 @@ export function ValueEditor({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl"
+        className="max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-2xl"
         role="dialog"
         aria-labelledby="value-editor-title"
         onClick={(event) => event.stopPropagation()}
@@ -130,9 +143,6 @@ export function ValueEditor({
           >
             Edit Balloon {annotation.number}
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Label, method, and tool are optional metadata for this value.
-          </p>
         </div>
 
         <div className="space-y-4 px-5 py-4">
@@ -171,7 +181,7 @@ export function ValueEditor({
 
           <div>
             <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
-              Label (optional)
+              Inspection Item (optional)
             </label>
             <input
               type="text"
@@ -185,7 +195,7 @@ export function ValueEditor({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
-                Method (optional)
+                Inspection Method (optional)
               </label>
               <input
                 type="text"
@@ -197,7 +207,7 @@ export function ValueEditor({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">
-                Tool (optional)
+                Inspection Tool (optional)
               </label>
               <select
                 value={tool}
@@ -205,13 +215,35 @@ export function ValueEditor({
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
               >
                 <option value="">— Select tool —</option>
-                {TOOL_OPTIONS.map((option) => (
+                {tool && !toolOptions.includes(tool) && (
+                  <option value={tool}>{tool}</option>
+                )}
+                {toolOptions.map((option) => (
                   <option key={option} value={option}>
                     {option}
                   </option>
                 ))}
               </select>
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block text-xs font-medium text-slate-500">
+              Sampling Plan
+              <input
+                value={samplingPlan}
+                onChange={(event) => setSamplingPlan(event.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              />
+            </label>
+            <label className="block text-xs font-medium text-slate-500">
+              Part Code (all balloons)
+              <input
+                value={partCodeDraft ?? partCode}
+                onChange={(event) => setPartCodeDraft(event.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              />
+            </label>
           </div>
 
           <button

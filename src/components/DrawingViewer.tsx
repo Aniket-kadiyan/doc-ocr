@@ -124,7 +124,7 @@ import { ScanReviewOverlay } from "@/components/ScanReviewOverlay";
 import { SCAN_DEBUG_OVERLAY_ENABLED } from "@/lib/featureFlags";
 import type { Annotation, BBox } from "@/types/annotation";
 import {
-  DOCUMENT_METADATA_FIELDS,
+  DRAWING_METADATA_FIELDS,
   normalizeDocumentMetadata,
   type DocumentMetadataField,
 } from "@/types/documentMetadata";
@@ -458,7 +458,7 @@ export function DrawingViewer() {
   const pageSelectedScanSections = selectedScanSections.filter(
     (section) => section.page === currentPage
   );
-  const activeMetadataLabel = DOCUMENT_METADATA_FIELDS.find(
+  const activeMetadataLabel = DRAWING_METADATA_FIELDS.find(
     ({ key }) => key === activeMetadataField
   )?.label;
   // Carried with their table position, because that is what fixes a point's
@@ -3049,6 +3049,8 @@ export function DrawingViewer() {
         return (
           <ValueEditor
             annotation={editingValue}
+            partCode={metadata.partCode ?? ""}
+            onPartCodeChange={(value) => handleMetadataChange("partCode", value)}
             onUpdate={updateAnnotation}
             onDelete={handleDelete}
             onClose={() => setEditingValueId(null)}
