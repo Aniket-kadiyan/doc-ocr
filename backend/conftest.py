@@ -10,7 +10,11 @@ live-model tests, which skip without it.
 
 import os
 
+import gcp_vlm
 import main  # noqa: F401  (loads .env.local once, before any test)
+
+# Google Cloud is the default endpoint; no test may start the real VM.
+gcp_vlm.poc.GCLOUD = None
 
 for _name in (
     "OCR_VLM_READ_ENABLED",

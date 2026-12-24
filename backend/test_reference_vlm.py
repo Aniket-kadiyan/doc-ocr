@@ -686,7 +686,6 @@ def test_route_with_the_flag_off_is_the_existing_pass(monkeypatch):
 def test_route_with_the_flag_on_adds_the_analysis(monkeypatch):
     monkeypatch.setenv(rv.FLAG, "1")
     monkeypatch.delenv("OCR_VLM_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     sheet = Sheet()
     dimension_table(sheet, labels=["A", "B"], values={"A": ["4.0", "4.5"], "B": ["4.2", "4.7"]})
     result, pipeline = _call_route(monkeypatch, sheet, display_scale=2.0)
@@ -706,7 +705,6 @@ def test_route_with_the_flag_on_adds_the_analysis(monkeypatch):
 def test_route_runs_the_existing_pass_when_nothing_is_found(monkeypatch):
     monkeypatch.setenv(rv.FLAG, "1")
     monkeypatch.delenv("OCR_VLM_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     sheet = Sheet()
     result, pipeline = _call_route(monkeypatch, sheet)
     assert pipeline.legacy_calls == 1
@@ -716,7 +714,6 @@ def test_route_runs_the_existing_pass_when_nothing_is_found(monkeypatch):
 def test_route_converts_a_drawn_region_to_page_pixels(monkeypatch):
     monkeypatch.setenv(rv.FLAG, "1")
     monkeypatch.delenv("OCR_VLM_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     sheet = Sheet()
     box = dimension_table(sheet, labels=["A", "B"])
     scale = 2.0
@@ -748,6 +745,8 @@ def test_the_value_reader_flag_does_not_switch_this_pass(monkeypatch):
     monkeypatch.setenv(rv.FLAG, "on")
     monkeypatch.delenv("OCR_VLM_READ_ENABLED", raising=False)
     monkeypatch.setenv("OCR_VLM_API_KEY", "k")
+    monkeypatch.setenv("OCR_VLM_BASE_URL", "http://ours/v1")
+    monkeypatch.setenv("OCR_VLM_MODEL", "m")
     assert rv.enabled() is True
     assert vlm_reader.current() is None
     assert rv.connection() is not None
@@ -1091,7 +1090,6 @@ def test_route_prefers_the_existing_coordinate_pass(monkeypatch):
 
     monkeypatch.setenv(rv.FLAG, "1")
     monkeypatch.delenv("OCR_VLM_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     sheet = Sheet()
     coordinate_table(sheet, left=200, top=200)
     from reference_table import ReferencePoint, ReferenceTable
@@ -1116,7 +1114,6 @@ def test_route_prefers_the_existing_coordinate_pass(monkeypatch):
 def test_route_judges_the_letters_it_is_sent(monkeypatch):
     monkeypatch.setenv(rv.FLAG, "1")
     monkeypatch.delenv("OCR_VLM_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     sheet = _letter_sheet()
     sent = json.dumps([{"id": "h", "text": "H", "bbox": {"x": 195, "y": 95, "width": 17, "height": 25}}])
     result, _ = _call_route(monkeypatch, sheet, display_scale=2.0, detections=sent)

@@ -18,6 +18,7 @@ def cloud(monkeypatch):
     done: list[str] = []
     monkeypatch.setattr(gcp_vlm, "_endpoint", None)
     monkeypatch.setattr(gcp_vlm, "_check_after", 0.0)
+    monkeypatch.setattr(vlm_reader, "_last_call_ok", None)
     monkeypatch.setattr(gcp_vlm.poc, "GCLOUD", "gcloud")
     monkeypatch.setattr(gcp_vlm.poc, "vm_info", lambda: {"status": "TERMINATED"})
     monkeypatch.setattr(gcp_vlm.poc, "cli", lambda *args, **_: done.append(args[1]))
@@ -67,7 +68,45 @@ def test_a_failed_start_leaves_reading_to_paddle_and_is_not_retried_at_once(clou
     assert len(tries) == 1
 
 
-def test_without_the_switch_nothing_is_started(cloud, monkeypatch) -> None:
+@pytest.mark.parametrize("base_url", ["", "https://api.groq.com/openai/v1"])
+def test_google_cloud_is_the_default_and_replaces_groq(cloud, monkeypatch, base_url) -> None:
     monkeypatch.delenv("OCR_VLM_AUTOSTART")
+    monkeypatch.setenv("OCR_VLM_BASE_URL", base_url)
+    assert vlm_reader.current().base_url == "http://203.0.113.5:8080/v1"
+    assert reference_vlm.connection().base_url == "http://203.0.113.5:8080/v1"
+
+
+def test_another_server_is_used_without_starting_ours(cloud, monkeypatch) -> None:
+    monkeypatch.delenv("OCR_VLM_AUTOSTART")
+    monkeypatch.setenv("OCR_VLM_MODEL", "m")
     assert vlm_reader.current().base_url == "http://elsewhere/v1"
     assert cloud == []
+
+
+def test_the_status_follows_the_server_and_never_starts_it(cloud, monkeypatch) -> None:
+    def state() -> str:
+        return vlm_reader.runtime_status()["state"]
+
+    assert state() == "standby"
+    assert cloud == []
+
+    during = []
+    monkeypatch.setattr(gcp_vlm.poc, "vm_info", lambda: during.append(state()) or {"status": "RUNNING"})
+    vlm_reader.current()
+    assert during == ["starting"]
+    assert state() == "standby"  # up, but nothing read yet
+    monkeypatch.setattr(vlm_reader, "_last_call_ok", True)
+    assert state() == "running"
+    monkeypatch.setattr(vlm_reader, "_last_call_ok", False)
+    assert state() == "unavailable"
+    monkeypatch.delenv("OCR_VLM_READ_ENABLED")
+    assert state() == "off"
+
+
+def test_the_status_says_when_the_server_did_not_start(cloud, monkeypatch) -> None:
+    def fail():
+        raise gcp_vlm.poc.Problem("not signed in")
+
+    monkeypatch.setattr(gcp_vlm.poc, "vm_info", fail)
+    assert vlm_reader.current() is None
+    assert vlm_reader.runtime_status()["state"] == "unavailable"

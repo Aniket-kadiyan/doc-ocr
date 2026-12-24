@@ -172,7 +172,7 @@ def connection() -> vlm_reader.VlmConfig | None:
     what reads reference tables, and the reverse.
     """
 
-    key = os.environ.get("OCR_VLM_API_KEY", "").strip() or os.environ.get("GROQ_API_KEY", "").strip()
+    key = os.environ.get("OCR_VLM_API_KEY", "").strip()
     if not key:
         return None
     return vlm_reader.configured_endpoint(key)

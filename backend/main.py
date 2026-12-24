@@ -61,6 +61,7 @@ import reference_vlm
 from page_layout import analyze_page_layout
 from page_layout_cache import PageLayoutCache
 import run_report
+import vlm_reader
 from scan_jobs import ProgressReporter, ScanJobManager, _ScanJobCancelled
 from source_images import SourceImageError, render_source_page
 from text_layer_scan import scan_result_from_text_layer
@@ -123,7 +124,7 @@ async def request_diagnostics(request: Request, call_next):
         "client_ip": client_ip,
     }
     with log_context(**fields):
-        quiet_request = request.url.path == "/health" or (
+        quiet_request = request.url.path in {"/health", "/ocr/runtime"} or (
             request.method == "GET"
             and request.url.path.startswith("/ocr/scan-jobs/")
         )
@@ -452,6 +453,17 @@ def health() -> dict[str, Any]:
         "debug_dump": dump_status(),
         "run_reports": run_report.report_status(),
     }
+
+
+@app.get("/ocr/runtime", dependencies=protected_request)
+def ocr_runtime() -> dict[str, Any]:
+    """Which reader, Qwen or PaddleOCR, scans are using. Cheap to poll."""
+
+    status = vlm_reader.runtime_status()
+    # Only the callout detector's scans read with the model.
+    if not callout_detector.available():
+        status = {**status, "state": "off", "server": None}
+    return status
 
 
 @app.post("/checksheet/templates", dependencies=protected_request)

@@ -1,10 +1,11 @@
 """Start the Qwen server on Google Cloud when the app is about to read with it.
 
-With ``OCR_VLM_AUTOSTART=gcp``, the first VLM read starts the VM if it is
-stopped, starts the model on it, and opens the endpoint with
+Unless ``OCR_VLM_BASE_URL`` names another server, the first VLM read starts
+the VM if it is stopped, starts the model on it, and opens the endpoint with
 ``scripts/qtracx_poc.py``. The address and model name that script prints are
-used in place of ``OCR_VLM_BASE_URL`` and ``OCR_VLM_MODEL``, because the VM's
-IP changes between boots. ``OCR_VLM_API_KEY`` must hold the gateway's key.
+used, not configured, because the VM's IP changes between boots.
+``OCR_VLM_AUTOSTART=gcp`` picks this server even when a base URL is set.
+``OCR_VLM_API_KEY`` must hold the gateway's key.
 
 Needs ``gcloud`` signed in to the project. A cold start takes about four
 minutes, and the scan that triggers it waits. Nothing here stops the VM or
@@ -63,26 +64,50 @@ exit 1
 _lock = threading.Lock()
 _endpoint: tuple[str, str] | None = None
 _check_after = 0.0
+_starting = False
 
 
 def enabled() -> bool:
-    return os.environ.get("OCR_VLM_AUTOSTART", "").strip().lower() == "gcp"
+    """Whether reads go to this server: the default, and in place of Groq,
+    which must never be sent a drawing."""
+
+    base_url = os.environ.get("OCR_VLM_BASE_URL", "").strip().lower()
+    return (
+        os.environ.get("OCR_VLM_AUTOSTART", "").strip().lower() == "gcp"
+        or not base_url
+        or "groq.com" in base_url
+    )
+
+
+def state() -> str:
+    """``standby`` (not needed yet), ``starting``, ``ready`` or ``failed``.
+    Only looks: it takes no lock, which a start holds for minutes, and never
+    starts the VM."""
+
+    if _starting:
+        return "starting"
+    if _endpoint is not None:
+        return "ready"
+    return "failed" if _check_after else "standby"
 
 
 def endpoint() -> tuple[str, str] | None:
     """The running server's (base URL, model), starting it if need be;
     ``None`` when it could not be started."""
 
-    global _endpoint, _check_after
+    global _endpoint, _check_after, _starting
     with _lock:
         if time.monotonic() < _check_after:
             return _endpoint
         if _endpoint is None or not _answers(_endpoint[0]):
+            _starting = True
             try:
                 _endpoint = _start()
             except (OSError, ValueError, KeyError, subprocess.SubprocessError, poc.Problem) as error:
                 logger.warning("Google Cloud VLM server did not start; reading with PaddleOCR: %s", error)
                 _endpoint = None
+            finally:
+                _starting = False
         _check_after = time.monotonic() + (RECHECK_SECONDS if _endpoint else RETRY_SECONDS)
         return _endpoint
 

@@ -8,18 +8,18 @@ detector scan (``yolo_scan.scan_with_detector``, with the detail render and
 zoomed views the app uses) and scored against its fixture exactly as
 ``run_benchmark.py`` scores the classic route.
 
-    # PaddleOCR against one model (GROQ_API_KEY in the environment or .env.local)
-    .venv/bin/python scripts/run_vlm_eval.py --model groq=qwen/qwen3.8-27b
+    # PaddleOCR against one model (OCR_VLM_API_KEY in the environment or .env.local)
+    .venv/bin/python scripts/run_vlm_eval.py --model http://HOST:8080/v1=qwen-gdt
 
     # several models, one drawing
     .venv/bin/python scripts/run_vlm_eval.py BS1801006.020 \\
-        --model groq=qwen/qwen3.8-27b --model openrouter=google/gemini-2.5-flash
+        --model http://HOST:8080/v1=qwen-gdt --model openrouter=google/gemini-2.5-flash
 
     # extra request fields for one model, after "::"
-    --model 'groq=qwen/qwen3.8-27b::{"reasoning_effort": "none"}'
+    --model 'http://HOST:8080/v1=qwen-gdt::{"reasoning_effort": "none"}'
 
     # the feature control frame fields, on the synthetic GD&T suite
-    .venv/bin/python scripts/run_vlm_eval.py --gdt --model groq=qwen/qwen3.8-27b
+    .venv/bin/python scripts/run_vlm_eval.py --gdt --model http://HOST:8080/v1=qwen-gdt
 
 A model is ``provider=model``; the provider is one of the presets below or a
 base URL (``https://host/v1=model``, key in ``OCR_VLM_API_KEY``). Every run's
@@ -46,7 +46,6 @@ from scripts.run_benchmark import DOCUMENTS, resolve_document  # noqa: E402
 
 # provider -> (base URL, environment variable holding its key)
 PRESETS = {
-    "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY"),
     "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
     "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),

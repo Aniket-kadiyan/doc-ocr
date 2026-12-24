@@ -6,16 +6,18 @@ stacked-tolerance and line-by-line re-reads, and re-reads each feature control
 frame the frame finder located. Detection, the value gate, labels, notes and
 the frame finder are untouched. Off (the default), nothing here runs.
 
-Any OpenAI-compatible chat endpoint works; the defaults are Groq's:
+The model is our Google Cloud server's (``gcp_vlm.py``), started when needed,
+unless ``OCR_VLM_BASE_URL`` names another OpenAI-compatible server of ours.
+Groq is never called:
 
     OCR_VLM_READ_ENABLED=1
-    OCR_VLM_API_KEY=...            (or GROQ_API_KEY)
-    OCR_VLM_MODEL=qwen/qwen3.8-27b
-    OCR_VLM_BASE_URL=https://api.groq.com/openai/v1
+    OCR_VLM_API_KEY=...            the server's key
+    OCR_VLM_BASE_URL=...           another server, with its OCR_VLM_MODEL
+    OCR_VLM_MODEL=...
     OCR_VLM_CONCURRENCY=8          requests in flight at once
     OCR_VLM_EXTRA_BODY={"reasoning_effort": "none"}   extra request fields
-    OCR_VLM_AUTOSTART=gcp          start and use our Google Cloud server
-                                   (``gcp_vlm.py``); replaces MODEL and BASE_URL
+    OCR_VLM_AUTOSTART=gcp          use the Google Cloud server even when
+                                   BASE_URL is set
 
 Crops of the drawing leave the machine for that endpoint.
 
@@ -60,9 +62,6 @@ import gcp_vlm
 import gdt_registry as reg
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
-DEFAULT_MODEL = "qwen/qwen3.8-27b"
 
 # A model reports no confidence. A read it gives plainly is taken as sure; one
 # it marked with "?" for a character it could not make out goes to review.
@@ -135,8 +134,8 @@ class VlmConfig:
     """One model on one OpenAI-compatible endpoint."""
 
     api_key: str
-    model: str = DEFAULT_MODEL
-    base_url: str = DEFAULT_BASE_URL
+    model: str
+    base_url: str
     concurrency: int = 8
     extra_body: Mapping[str, Any] = field(default_factory=dict)
 
@@ -154,6 +153,10 @@ class VlmError(RuntimeError):
 _override: VlmConfig | None = None
 _calls: list[dict[str, Any]] = []
 _calls_lock = threading.Lock()
+# For the status shown in the app: how the last request went, and when one
+# was last answered (epoch seconds).
+_last_call_ok: bool | None = None
+_last_reply_at: float | None = None
 
 
 def use(config: VlmConfig | None) -> None:
@@ -163,14 +166,18 @@ def use(config: VlmConfig | None) -> None:
     _override = config
 
 
+def _switched_on() -> bool:
+    return os.environ.get("OCR_VLM_READ_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def current() -> VlmConfig | None:
     """The model to read with, or ``None`` when the experiment is off."""
 
     if _override is not None:
         return _override
-    if os.environ.get("OCR_VLM_READ_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
+    if not _switched_on():
         return None
-    key = os.environ.get("OCR_VLM_API_KEY", "").strip() or os.environ.get("GROQ_API_KEY", "").strip()
+    key = os.environ.get("OCR_VLM_API_KEY", "").strip()
     if not key:
         logger.warning("OCR_VLM_READ_ENABLED is set but no OCR_VLM_API_KEY; reading with PaddleOCR")
         return None
@@ -178,16 +185,19 @@ def current() -> VlmConfig | None:
 
 
 def configured_endpoint(key: str) -> VlmConfig | None:
-    """The endpoint the environment names, or ``None`` when it is the Google
-    Cloud server and that could not be started."""
+    """The Google Cloud server, or the one the environment names. ``None``
+    when the first could not be started or the second has no model name."""
 
-    model = os.environ.get("OCR_VLM_MODEL", "").strip() or DEFAULT_MODEL
-    base_url = (os.environ.get("OCR_VLM_BASE_URL", "").strip() or DEFAULT_BASE_URL).rstrip("/")
+    model = os.environ.get("OCR_VLM_MODEL", "").strip()
+    base_url = os.environ.get("OCR_VLM_BASE_URL", "").strip().rstrip("/")
     if gcp_vlm.enabled():
         started = gcp_vlm.endpoint()
         if started is None:
             return None
         base_url, model = started
+    elif not model:
+        logger.warning("OCR_VLM_BASE_URL is set but no OCR_VLM_MODEL; reading with PaddleOCR")
+        return None
     return VlmConfig(
         api_key=key,
         model=model,
@@ -199,6 +209,37 @@ def configured_endpoint(key: str) -> VlmConfig | None:
 
 def enabled() -> bool:
     return current() is not None
+
+
+def runtime_status() -> dict[str, Any]:
+    """What reads a scan's values now, for the badge in the app. Reports what
+    the last scan met; never contacts or starts a server.
+
+    ``state``: ``off`` (PaddleOCR by configuration), ``standby`` (Qwen, not
+    used yet), ``starting``, ``running`` (its last request was answered) or
+    ``unavailable`` (PaddleOCR is standing in for it).
+    """
+
+    on_gcp = gcp_vlm.enabled()
+    configured = (
+        _switched_on()
+        and bool(os.environ.get("OCR_VLM_API_KEY", "").strip())
+        and (on_gcp or bool(os.environ.get("OCR_VLM_MODEL", "").strip()))
+    )
+    server = gcp_vlm.state() if on_gcp else "ready"
+    if not configured:
+        state = "off"
+    elif server == "starting":
+        state = "starting"
+    elif server == "failed" or _last_call_ok is False:
+        state = "unavailable"
+    else:
+        state = "running" if _last_call_ok else "standby"
+    return {
+        "state": state,
+        "server": ("Google Cloud" if on_gcp else "Own server") if configured else None,
+        "last_reply_at": _last_reply_at,
+    }
 
 
 def is_vlm_read(read: Mapping[str, Any]) -> bool:
@@ -250,6 +291,7 @@ def _ask(
 ) -> str:
     """The model's reply to ``prompt`` about ``images``."""
 
+    global _last_call_ok, _last_reply_at
     body = {
         "model": config.model,
         "temperature": 0,
@@ -309,6 +351,9 @@ def _ask(
         record["seconds"] = time.perf_counter() - started
         with _calls_lock:
             _calls.append(record)
+            _last_call_ok = record["ok"]
+            if record["ok"]:
+                _last_reply_at = time.time()
 
 
 def _value_text(reply: str) -> str:

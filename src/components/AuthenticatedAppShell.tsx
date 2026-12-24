@@ -13,6 +13,7 @@ import {
 } from "react";
 import type { AuthenticatedUser } from "@/lib/authClient";
 import { useNotifications } from "@/components/NotificationProvider";
+import { RuntimeStatus } from "@/components/RuntimeStatus";
 
 interface AuthenticatedAppShellProps {
     user: AuthenticatedUser;
@@ -232,6 +233,8 @@ export function AuthenticatedAppShell({
                             </p>
                         </div>
                     </div>
+
+                    {isDrawingWorkspace && <RuntimeStatus />}
 
                     <details className="qtracx-user-menu relative shrink-0">
                         <summary className="flex cursor-pointer list-none items-center gap-3 rounded-xl px-2 py-1.5 transition hover:bg-[#f2f6fb] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#d7e7fa] sm:px-3">

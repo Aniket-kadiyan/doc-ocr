@@ -76,10 +76,13 @@ def test_the_experiment_is_off_unless_switched_on(monkeypatch) -> None:
     assert not vlm_reader.enabled()
     monkeypatch.setenv("OCR_VLM_READ_ENABLED", "1")
     monkeypatch.delenv("OCR_VLM_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "k")
     assert not vlm_reader.enabled()
     monkeypatch.setenv("OCR_VLM_API_KEY", "k")
-    assert vlm_reader.current().model == vlm_reader.DEFAULT_MODEL
+    monkeypatch.setenv("OCR_VLM_BASE_URL", "http://ours/v1")
+    assert not vlm_reader.enabled()  # no model named
+    monkeypatch.setenv("OCR_VLM_MODEL", "m")
+    assert vlm_reader.current().model == "m"
 
 
 def test_the_model_reads_the_values_and_no_re_read_follows(monkeypatch) -> None:
