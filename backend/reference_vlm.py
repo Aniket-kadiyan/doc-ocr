@@ -163,7 +163,8 @@ def enabled() -> bool:
 
 
 def connection() -> vlm_reader.VlmConfig | None:
-    """The model endpoint, or ``None`` when no key is configured.
+    """The model endpoint, or ``None`` when no key is configured
+    or the Google Cloud server could not be started.
 
     The endpoint settings are the ones :mod:`vlm_reader` documents
     (``OCR_VLM_API_KEY``, ``OCR_VLM_MODEL``, ``OCR_VLM_BASE_URL`` …), but this
@@ -174,13 +175,7 @@ def connection() -> vlm_reader.VlmConfig | None:
     key = os.environ.get("OCR_VLM_API_KEY", "").strip() or os.environ.get("GROQ_API_KEY", "").strip()
     if not key:
         return None
-    return vlm_reader.VlmConfig(
-        api_key=key,
-        model=os.environ.get("OCR_VLM_MODEL", "").strip() or vlm_reader.DEFAULT_MODEL,
-        base_url=(os.environ.get("OCR_VLM_BASE_URL", "").strip() or vlm_reader.DEFAULT_BASE_URL).rstrip("/"),
-        concurrency=int(os.environ.get("OCR_VLM_CONCURRENCY", "").strip() or 8),
-        extra_body=json.loads(os.environ.get("OCR_VLM_EXTRA_BODY", "").strip() or "{}"),
-    )
+    return vlm_reader.configured_endpoint(key)
 
 
 # Replaced in tests; the app calls the model through this:

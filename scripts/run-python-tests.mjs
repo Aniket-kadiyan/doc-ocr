@@ -47,6 +47,7 @@ const fastTests = [
   "backend/test_gdt_pipeline.py",
   "backend/test_gdt_registry.py",
   "backend/test_gdt_text.py",
+  "backend/test_gcp_vlm.py",
   "backend/test_note_blocks.py",
   "backend/test_notes_block.py",
   "backend/test_page_layout.py",

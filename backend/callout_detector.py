@@ -3,7 +3,8 @@
 The model ships inside the application as ``models/callout_detector.bin``, an
 AES-GCM sealed ONNX graph, so the release carries no ``.pt`` or ``.onnx`` file
 that standard tooling opens. It is unsealed in memory and handed to
-onnxruntime as bytes; nothing decrypted touches the disk. This deters lifting
+onnxruntime as bytes; nothing decrypted touches the disk, unless
+``OCR_DETECTOR_GPU=1`` runs it on a Mac's GPU (``_providers``). This deters lifting
 the weights out of an installed copy. It is not DRM: the key is in this file.
 
 ``scripts/pack_callout_detector.py`` builds the sealed file from a trained
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,8 +49,6 @@ def model_key() -> bytes:
 
 def seal(model: bytes) -> bytes:
     """Encrypt a serialized ONNX graph into the shipped file format."""
-
-    import os
 
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -151,6 +151,19 @@ def warm() -> None:
     _get_session()
 
 
+def _providers(available: list[str]) -> list[Any]:
+    """The CPU, or with ``OCR_DETECTOR_GPU=1`` a Mac's GPU through Core ML:
+    the same boxes 4x faster on an M1 (113-M02-292A, 184 looks: 1777 of 1777).
+    Opt-in because Core ML keeps the unsealed weights in the temp folder while
+    the model is loaded, so a shipped copy must not set it."""
+
+    cpu = "CPUExecutionProvider"
+    if os.environ.get("OCR_DETECTOR_GPU", "").strip() != "1" or "CoreMLExecutionProvider" not in available:
+        return [cpu]
+    core_ml = {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU", "RequireStaticInputShapes": "1"}
+    return [("CoreMLExecutionProvider", core_ml), cpu]
+
+
 def _get_session() -> Any:
     global _session
     with _session_lock:
@@ -162,7 +175,7 @@ def _get_session() -> Any:
             _session = ort.InferenceSession(
                 unseal(MODEL_PATH.read_bytes()),
                 sess_options=options,
-                providers=["CPUExecutionProvider"],
+                providers=_providers(ort.get_available_providers()),
             )
         return _session
 

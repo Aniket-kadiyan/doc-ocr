@@ -19,5 +19,7 @@ for _name in (
     "OCR_VLM_BASE_URL",
     "OCR_VLM_CONCURRENCY",
     "OCR_VLM_EXTRA_BODY",
+    "OCR_VLM_AUTOSTART",
+    "OCR_DETECTOR_GPU",
 ):
     os.environ.pop(_name, None)

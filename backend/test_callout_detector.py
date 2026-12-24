@@ -107,3 +107,14 @@ def test_decimal_points_tell_which_way_up_a_turned_crop_is() -> None:
     # No point, no opinion; a degree ring is not a point.
     assert cd.point_vote(_text_crop("125")) == 0
     assert cd.point_vote(_text_crop("30°")) == 0
+
+
+def test_the_mac_gpu_is_used_only_when_asked_for(monkeypatch) -> None:
+    """Core ML writes the unsealed weights to disk, so it is never a default."""
+
+    mac = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+    monkeypatch.delenv("OCR_DETECTOR_GPU", raising=False)
+    assert cd._providers(mac) == ["CPUExecutionProvider"]
+    monkeypatch.setenv("OCR_DETECTOR_GPU", "1")
+    assert [p if isinstance(p, str) else p[0] for p in cd._providers(mac)] == mac
+    assert cd._providers(["CPUExecutionProvider"]) == ["CPUExecutionProvider"]

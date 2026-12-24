@@ -14,6 +14,8 @@ Any OpenAI-compatible chat endpoint works; the defaults are Groq's:
     OCR_VLM_BASE_URL=https://api.groq.com/openai/v1
     OCR_VLM_CONCURRENCY=8          requests in flight at once
     OCR_VLM_EXTRA_BODY={"reasoning_effort": "none"}   extra request fields
+    OCR_VLM_AUTOSTART=gcp          start and use our Google Cloud server
+                                   (``gcp_vlm.py``); replaces MODEL and BASE_URL
 
 Crops of the drawing leave the machine for that endpoint.
 
@@ -54,6 +56,7 @@ from typing import Any, Mapping, Sequence
 
 from PIL import Image
 
+import gcp_vlm
 import gdt_registry as reg
 
 logger = logging.getLogger(__name__)
@@ -171,10 +174,24 @@ def current() -> VlmConfig | None:
     if not key:
         logger.warning("OCR_VLM_READ_ENABLED is set but no OCR_VLM_API_KEY; reading with PaddleOCR")
         return None
+    return configured_endpoint(key)
+
+
+def configured_endpoint(key: str) -> VlmConfig | None:
+    """The endpoint the environment names, or ``None`` when it is the Google
+    Cloud server and that could not be started."""
+
+    model = os.environ.get("OCR_VLM_MODEL", "").strip() or DEFAULT_MODEL
+    base_url = (os.environ.get("OCR_VLM_BASE_URL", "").strip() or DEFAULT_BASE_URL).rstrip("/")
+    if gcp_vlm.enabled():
+        started = gcp_vlm.endpoint()
+        if started is None:
+            return None
+        base_url, model = started
     return VlmConfig(
         api_key=key,
-        model=os.environ.get("OCR_VLM_MODEL", "").strip() or DEFAULT_MODEL,
-        base_url=(os.environ.get("OCR_VLM_BASE_URL", "").strip() or DEFAULT_BASE_URL).rstrip("/"),
+        model=model,
+        base_url=base_url,
         concurrency=int(os.environ.get("OCR_VLM_CONCURRENCY", "").strip() or 8),
         extra_body=json.loads(os.environ.get("OCR_VLM_EXTRA_BODY", "").strip() or "{}"),
     )
