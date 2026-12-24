@@ -155,7 +155,7 @@ export function ValueEditor({
               type="text"
               value={value}
               onChange={(event) => updateValue(event.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-50"
             />
             <div className="mt-2 flex flex-wrap gap-1">
               {SPECIAL_SYMBOLS.map((symbol) => (
@@ -164,7 +164,7 @@ export function ValueEditor({
                   type="button"
                   title={`Insert ${symbol.title} (${symbol.ch})`}
                   onClick={() => insertSymbol(symbol.ch)}
-                  className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 font-mono text-sm text-slate-700 hover:border-blue-400 hover:bg-blue-50"
+                  className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-700 hover:border-blue-400 hover:bg-blue-50"
                 >
                   {symbol.ch}
                 </button>
@@ -188,7 +188,7 @@ export function ValueEditor({
               value={label}
               onChange={(event) => setLabel(event.target.value)}
               placeholder="e.g. Shaft diameter"
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-20"
             />
           </div>
 
@@ -211,7 +211,13 @@ export function ValueEditor({
               </label>
               <select
                 value={tool}
-                onChange={(event) => setTool(event.target.value)}
+                onChange={(event) => {
+                  const selectedTool = event.target.value;
+                  setTool(selectedTool);
+                  if (selectedTool) {
+                    setMethod("Measurement");
+                  }
+                }}
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
               >
                 <option value="">— Select tool —</option>
