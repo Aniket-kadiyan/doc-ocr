@@ -21,6 +21,41 @@ export function withoutBlankBoxes<T>(
   return items.filter((item) => !BLANK_BOX_RULES.has(ruleOf(item) ?? ""));
 }
 
+/** The backend's rules for printed text that is not a value. */
+const PLAIN_TEXT_RULES = new Set([
+  "no_numeric_component",
+  "table_region",
+  "document_metadata",
+  "note_information",
+  "detail_view_section",
+]);
+/** A read this sure of itself is right about holding no number. */
+const SURE_TEXT_READ = 0.9;
+/** A view's title: "F(2:1)". */
+const VIEW_TITLE = /^[A-Z]\s*\(\d+:\d+\)$/;
+
+/**
+ * Whether a read is surely words or letters and not a value: a datum or
+ * section letter, a view title, a table heading, a remark. Anything with a
+ * number, a Ø or ° sign or only an R in it, or read unsurely, may be a value
+ * the scan got wrong, so a person still reviews it.
+ */
+export function isNotAValue({
+  text,
+  confidence,
+  rule,
+}: Pick<ScanCandidate, "text" | "confidence" | "rule">): boolean {
+  const read = text.trim();
+  if (confidence < SURE_TEXT_READ) return false;
+  if (VIEW_TITLE.test(read)) return true;
+  return (
+    PLAIN_TEXT_RULES.has(rule ?? "") &&
+    /\p{L}/u.test(read) &&
+    !/[\d?Ø⌀Φφ°±]/.test(read) &&
+    !/^[^\p{L}]*R[^\p{L}]*$/u.test(read)
+  );
+}
+
 export interface MergedScanCandidates {
   candidates: ScanCandidate[];
   mergedDuplicates: number;

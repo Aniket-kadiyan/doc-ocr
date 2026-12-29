@@ -79,6 +79,8 @@ MAX_LONG_SIDE = 1280
 PAD = 12
 
 ATTEMPTS = 4
+# The crops are read several at a time; PaddleOCR takes one.
+_paddle_lock = threading.Lock()
 TIMEOUT_SECONDS = 60
 
 VALUE_PROMPT = """\
@@ -211,11 +213,20 @@ def enabled() -> bool:
     return current() is not None
 
 
+def choose(model: str) -> None:
+    """Switch the Google Cloud server to ``model``; the last answer was the
+    other model's, so the status forgets it."""
+
+    global _last_call_ok, _last_reply_at
+    gcp_vlm.choose(model)
+    _last_call_ok = _last_reply_at = None
+
+
 def runtime_status() -> dict[str, Any]:
     """What reads a scan's values now, for the badge in the app. Reports what
     the last scan met; never contacts or starts a server.
 
-    ``state``: ``off`` (PaddleOCR by configuration), ``standby`` (Qwen, not
+    ``state``: ``off`` (PaddleOCR by configuration), ``standby`` (the model, not
     used yet), ``starting``, ``running`` (its last request was answered) or
     ``unavailable`` (PaddleOCR is standing in for it).
     """
@@ -238,6 +249,10 @@ def runtime_status() -> dict[str, Any]:
     return {
         "state": state,
         "server": ("Google Cloud" if on_gcp else "Own server") if configured else None,
+        # Which model, and what else the app can switch to: only the Google
+        # Cloud server holds more than one.
+        "model": (gcp_vlm.selected() if on_gcp else os.environ["OCR_VLM_MODEL"].strip()) if configured else None,
+        "choices": list(gcp_vlm.MODELS) if configured and on_gcp else [],
         "last_reply_at": _last_reply_at,
     }
 
@@ -327,9 +342,12 @@ def _ask(
                     payload = json.loads(response.read())
                 break
             except urllib.error.HTTPError as error:
-                detail = error.read().decode("utf-8", "replace")[:300]
-                # Rate limits and server faults pass; anything else will not.
-                if error.code not in (429, 500, 502, 503, 504) or attempt == ATTEMPTS - 1:
+                try:
+                    detail = error.read().decode("utf-8", "replace")[:300]
+                except OSError:  # a stalled upload is cut off with its reply
+                    detail = "connection dropped"
+                # Rate limits, stalled uploads and server faults pass; anything else will not.
+                if error.code not in (408, 429, 500, 502, 503, 504) or attempt == ATTEMPTS - 1:
                     raise VlmError(f"{config.model}: HTTP {error.code}: {detail}") from error
                 wait = float(error.headers.get("retry-after") or 0) or 2.0**attempt
                 time.sleep(min(wait, 30.0))
@@ -364,13 +382,54 @@ def _value_text(reply: str) -> str:
     return "" if line.upper() in {"NONE", "NONE."} else line
 
 
+def _surer_way(pipeline: Any, crop: Image.Image) -> tuple[Image.Image, str] | None:
+    """``crop`` the way up PaddleOCR reads clearly better, and its read of the
+    widest line. ``None`` when neither way is clearly better, or when the
+    digits also read upside down ("90", "60")."""
+
+    from callout_lines import text_boxes
+    from ocr_pipeline import clahe_rgb
+
+    with _paddle_lock:
+        padded, boxes = text_boxes(pipeline, crop)
+        line = padded.crop(max(boxes, key=lambda b: b[2] - b[0])) if boxes else crop
+        (as_cut, cut_sure), (turned, turned_sure) = pipeline._predict_text_recognition(
+            [clahe_rgb(line), clahe_rgb(line.rotate(180))], batch_size=1
+        )
+    cut_sure, turned_sure = float(cut_sure or 0.0), float(turned_sure or 0.0)
+    flip = turned_sure > cut_sure
+    text = str((turned if flip else as_cut) or "")
+    digits = re.sub(r"[^0-9]", "", text)
+    if max(cut_sure, turned_sure) < 0.9 or abs(cut_sure - turned_sure) < 0.02:
+        return None
+    if digits and not digits.strip("01689"):
+        return None
+    return (crop.rotate(180) if flip else crop), text
+
+
+def _confirms(text: str, line: str) -> bool:
+    """Whether the model's one-image read holds the number PaddleOCR read in
+    the crop's widest line, so the crop was the right way up."""
+
+    digits, read = (re.sub(r"[^0-9]", "", t) for t in (line, text))
+    if digits != read and not (len(digits) >= 3 and digits in read):
+        return False
+    if "※" in line and "※" not in text:
+        return False
+    # A degree ring read upside down is a point ("20°" as ".02").
+    return not (text.startswith((".", ",", "·")) or text.endswith((".", ",")))
+
+
 def read_values(
     pipeline: Any, crops: Sequence[Image.Image], settled: Sequence[bool]
 ) -> list[dict[str, Any]]:
     """One read per crop, shaped like ``OcrPipeline._recognize_page_batch``'s.
 
     ``settled`` says whether each crop is known to be the right way up; one
-    that is not is shown to the model both ways. A crop the endpoint failed
+    that is not is shown to the model both ways. Gemma takes twice as long
+    over two images, so it is shown one where PaddleOCR can tell which way up
+    it is, and both only if their reads disagree. Qwen reads the second image
+    sooner than PaddleOCR would decide. A crop the endpoint failed
     on is read by ``pipeline``'s own recogniser, so a rate limit costs
     accuracy on that crop and not the scan.
     """
@@ -384,9 +443,13 @@ def read_values(
     def read(item: tuple[Image.Image, bool]) -> dict[str, Any] | None:
         crop, is_settled = item
         try:
+            reply = None
             if is_settled:
                 reply = _ask(config, VALUE_PROMPT, [crop], max_tokens=120)
-            else:
+            elif config.model.startswith("gemma") and (way := _surer_way(pipeline, crop)):
+                one = _ask(config, VALUE_PROMPT, [way[0]], max_tokens=120)
+                reply = one if _confirms(_value_text(one), way[1]) else None
+            if reply is None:
                 reply = _ask(config, TWO_WAYS_PROMPT, [crop, crop.rotate(180)], max_tokens=120)
         except VlmError as error:
             logger.warning("VLM value read failed: %s", error)

@@ -34,7 +34,7 @@ import {
   stopAutoBalloonScan,
 } from "@/lib/clientOcr";
 import { filterNewScanRegions } from "@/lib/scanCandidates";
-import { withoutBlankBoxes } from "@/lib/scanCandidateLifecycle";
+import { isNotAValue, withoutBlankBoxes } from "@/lib/scanCandidateLifecycle";
 import type { ScanJobResult } from "@/lib/scanJobClient";
 import {
   ignoreScanCandidate,
@@ -494,7 +494,10 @@ export function DrawingViewer() {
   );
   const visiblePageScanCandidates = pageScanCandidates.filter(
     (candidate) =>
-      candidate.state !== "review" || reviewBalloonsVisible
+      candidate.state === "review"
+        ? reviewBalloonsVisible
+        : // Not a value: listed in the sidebar, drawn only when picked there.
+          candidate.id === selectedScanCandidateId
   );
   const hasOkBalloons = valueAnnotations.length > 0;
   const hasReviewBalloons = reviewCandidates.length > 0;
@@ -1681,8 +1684,7 @@ export function DrawingViewer() {
         // geometry-equivalent rescans merge into an audit trail instead of
         // disappearing silently.
         const toScanCandidate = (
-          candidate: SegmentCandidateOutcome,
-          state: "review" | "other"
+          candidate: SegmentCandidateOutcome
         ): ScanCandidate => ({
           id: [
             projectAtStart,
@@ -1693,7 +1695,13 @@ export function DrawingViewer() {
           sourceCandidateId: candidate.candidateId,
           page: scanPage,
           order: candidateOrderRef.current++,
-          state,
+          state: isNotAValue({
+            text: candidate.text,
+            confidence: candidate.confidence,
+            rule: candidate.outcomeRule || candidate.pageFilterRule,
+          })
+            ? "other"
+            : "review",
           text: candidate.text,
           rawText: candidate.rawText,
           preliminaryText: candidate.preliminaryText,
@@ -1719,15 +1727,13 @@ export function DrawingViewer() {
           updatedAt: now,
         });
         const incomingCandidates = [
-          ...scanResult.reviewCandidates.map((candidate) =>
-            toScanCandidate(candidate, "review")
-          ),
-          // "Other" detections are reviewed too, never left as grey boxes,
-          // except a box with nothing printed in it: nothing to review.
+          ...scanResult.reviewCandidates.map(toScanCandidate),
+          // Filtered detections are reviewed too: a real value can be among
+          // them. Not so a box with nothing printed in it, or sure words.
           ...withoutBlankBoxes(
             scanResult.otherCandidates,
             (candidate) => candidate.outcomeRule || candidate.pageFilterRule
-          ).map((candidate) => toScanCandidate(candidate, "review")),
+          ).map(toScanCandidate),
         ].sort(
           (left, right) =>
             left.valueBox.y - right.valueBox.y ||

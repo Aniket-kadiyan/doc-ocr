@@ -224,6 +224,46 @@ def test_several_tables_are_separate_candidates_largest_first():
     assert candidates[0].bbox.width > candidates[1].bbox.width
 
 
+def part_view(sheet: Sheet, *, left: int = 300, top: int = 300) -> LayoutBox:
+    """An outline crossed by extension lines, dimensioned with arrowheads."""
+
+    box = sheet.table(
+        left=left, top=top, column_width=400, row_height=300,
+        cells=[(r, r + 1, c, c + 1, "") for r in range(2) for c in range(2)],
+    )
+    for y in (top, top + 300, top + 600):
+        for x in (left, left + 400):
+            for tip, back in ((x, 1), (x + 400, -1)):
+                sheet.draw.polygon([(tip, y), (tip + back * 30, y - 7), (tip + back * 30, y + 7)], fill="black")
+    return box
+
+
+def test_a_dimensioned_part_view_is_not_a_table():
+    sheet = Sheet()
+    view = part_view(sheet)
+    assert [c for c in rv.find_candidates(sheet.image) if c.bbox.width > view.width // 2] == []
+    # What the inspector draws is never second-guessed.
+    assert rv.manual_candidate(sheet.image, view).lattice is not None
+
+
+def test_only_proper_tables_are_returned(monkeypatch):
+    sheet = Sheet()
+    dimension_table(sheet)
+    coordinate_table(sheet, left=1700, top=1100)
+    analysis = run(sheet, monkeypatch, classify=classify_as("dimension_table", "other"))
+    assert [c.id for c in analysis.candidates] == ["T1"]
+
+    # Called a dimension table, but its cells do not read as one.
+    empty = lambda page, lattice, config, usage, **_: ({c.id: "" for c in lattice.cells}, set())  # noqa: E731
+    analysis = run(sheet, monkeypatch, classify=classify_as("dimension_table", "revision_table"), reader=empty)
+    assert [c.kind for c in analysis.candidates] == ["revision_table"]
+
+    # Full of text the app cannot place: still a table to show.
+    words = lambda page, lattice, config, usage, **_: ({c.id: "mm" for c in lattice.cells}, set())  # noqa: E731
+    analysis = run(sheet, monkeypatch, classify=classify_as("dimension_table", "revision_table"), reader=words)
+    assert [c.kind for c in analysis.candidates] == ["dimension_table", "revision_table"]
+
+
 def test_a_drawn_region_without_rules_has_no_structure(monkeypatch):
     sheet = Sheet()
     # Borderless "table": text blocks, no rules.

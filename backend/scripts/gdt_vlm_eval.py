@@ -12,7 +12,9 @@ reply against the label:
 
 Scored per frame: the characteristic, Ø, tolerance (as printed), modifiers
 and datums (in order), and the whole frame exact. "not a frame" crops
-score whether the model replied with no rows. Every miss is listed in
+score whether the model replied with no rows. A test of callouts
+(``scripts/handwriting_vlm_data.py``, "reply" in place of "target") is sent
+through VALUE_PROMPT and scored on its text, spaces and case aside. Every miss is listed in
 ``<out>.misses.csv``; the summary goes to ``<out>.json``.
 
 Part of the VLM experiment: remove with the files ``vlm_reader.py`` lists.
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import difflib
 import json
 import os
 import sys
@@ -57,6 +60,40 @@ def score(truth: list[dict], read: list[dict]) -> dict[str, Any]:
     return {"frame": exact, "fields": fields}
 
 
+def _text(value: str) -> str:
+    return "".join(value.split()).upper().replace("×", "X").replace("⌀", "Ø")
+
+
+def score_callouts(test: Path, examples: list[dict], concurrency: int, misses: list[dict]) -> dict[str, Any]:
+    config = vlm_reader.current()
+
+    def read(example: dict[str, Any]) -> str | None:
+        try:
+            return vlm_reader._ask(config, vlm_reader.VALUE_PROMPT, [Image.open(test.parent / example["image"])], max_tokens=120)
+        except vlm_reader.VlmError as error:
+            print(f"  {example['image']}: {error}", flush=True)
+            return None
+
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        reads = list(pool.map(read, examples))
+    right, similar, answered = 0, 0.0, 0
+    for example, got in zip(examples, reads):
+        if got is None:
+            continue
+        answered += 1
+        same = _text(got) == _text(example["reply"])
+        right += same
+        similar += difflib.SequenceMatcher(None, _text(got), _text(example["reply"]), autojunk=False).ratio()
+        if not same:
+            misses.append({"test": test.name, "image": example["image"], "source": example["source"], "truth": example["reply"], "read": got})
+    return {
+        "callouts": answered,
+        "exact": round(right / answered, 3) if answered else None,
+        "similarity": round(similar / answered, 3) if answered else None,
+        "failed_calls": len(examples) - answered,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[2])
     parser.add_argument("tests", nargs="+", help="test .jsonl files")
@@ -80,6 +117,11 @@ def main() -> int:
             examples = [json.loads(line) for line in handle if line.strip()]
         if not examples:
             print(f"{test.name}: empty")
+            continue
+
+        if "reply" in examples[0]:
+            summary[test.stem] = score_callouts(test, examples, args.concurrency, misses)
+            print(f"{test.name}: {summary[test.stem]}")
             continue
 
         def read(example: dict[str, Any]) -> tuple[dict[str, Any], list[dict] | None]:

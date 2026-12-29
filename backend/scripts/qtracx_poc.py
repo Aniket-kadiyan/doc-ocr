@@ -204,7 +204,7 @@ def open_demo(info):
         print("External health check without a key: HTTP 401 (expected)")
         print("POC_ACCESS_READY")
         print(f"API base URL: http://{ip}:8080/v1")
-        print("Model: qwen-gdt")
+        print("Models: qwen-gdt or gemma-gdt, whichever is loaded")
         print("Close with: python qtracx_poc.py close")
     finally:
         if not success:

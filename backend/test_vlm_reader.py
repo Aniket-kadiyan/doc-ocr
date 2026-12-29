@@ -1,7 +1,9 @@
 """The VLM reading experiment: off by default, and on, it takes over the reads."""
 
+import io
 import json
 import threading
+import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 from typing import Any
@@ -167,7 +169,8 @@ def test_a_frame_the_model_cannot_read_keeps_the_template_read(monkeypatch, repl
     assert frame == _frame()
 
 
-def test_a_request_is_retried_past_a_rate_limit_and_its_thinking_dropped(monkeypatch) -> None:
+@pytest.mark.parametrize("status", [429, 408])
+def test_a_request_is_retried_past_a_rate_limit_or_stalled_upload_and_its_thinking_dropped(status) -> None:
     requests: list[dict[str, Any]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -175,7 +178,7 @@ def test_a_request_is_retried_past_a_rate_limit_and_its_thinking_dropped(monkeyp
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
             requests.append(body)
             if len(requests) == 1:
-                self.send_response(429)
+                self.send_response(status)
                 self.send_header("retry-after", "0.01")
                 self.end_headers()
                 return
@@ -204,3 +207,49 @@ def test_a_request_is_retried_past_a_rate_limit_and_its_thinking_dropped(monkeyp
     assert requests[1]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
     (call,) = vlm_reader.take_calls()
     assert call["ok"] and call["attempts"] == 2 and call["prompt_tokens"] == 300
+
+
+def test_a_connection_dropped_during_an_error_reply_is_retried(monkeypatch) -> None:
+    class Dropped(io.BytesIO):
+        def read(self, *args: Any) -> bytes:
+            raise ConnectionResetError(54, "Connection reset by peer")
+
+    replies = [
+        urllib.error.HTTPError("http://x", 408, "Request Timeout", {"retry-after": "0.01"}, Dropped()),
+        io.BytesIO(b'{"choices": [{"message": {"content": "12.5"}}]}'),
+    ]
+
+    def urlopen(*args: Any, **kwargs: Any) -> io.BytesIO:
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(vlm_reader.urllib.request, "urlopen", urlopen)
+
+    assert vlm_reader._ask(_CONFIG, "read", [Image.new("RGB", (40, 12), "white")], max_tokens=10) == "12.5"
+
+
+@pytest.mark.parametrize(
+    ("ways", "replies", "images"),
+    [
+        ([("35.64", 0.98), ("t9.5E", 0.4)], ["Ø35.64 +0.06"], [1]),  # clearly this way up
+        ([("35.64", 0.98), ("t9.5E", 0.4)], ["Ø95.46", "Ø35.64"], [1, 2]),  # the readers disagree
+        ([("35.64", 0.95), ("35.64", 0.94)], ["Ø35.64"], [2]),  # either way reads as well
+        ([("90", 1.0), ("06", 0.8)], ["90"], [2]),  # reads upside down too
+        ([("※R7", 0.99), ("7", 0.4)], ["R7", "※R7"], [1, 2]),  # the mark was lost
+    ],
+)
+def test_gemma_is_shown_one_image_when_paddle_knows_the_way_up(monkeypatch, ways, replies, images) -> None:
+    pipeline = SimpleNamespace(
+        _run_text_detector=lambda image: [], _predict_text_recognition=lambda crops, batch_size: ways
+    )
+    vlm_reader.use(vlm_reader.VlmConfig(api_key="k", model="gemma-gdt", base_url="http://unused"))
+    sent, left = [], list(replies)
+    monkeypatch.setattr(
+        vlm_reader, "_ask", lambda config, prompt, shown, **k: sent.append(len(shown)) or left.pop(0)
+    )
+
+    (read,) = vlm_reader.read_values(pipeline, [Image.new("RGB", (40, 12), "white")], [False])
+
+    assert sent == images and read["text"] == replies[-1]

@@ -1,0 +1,265 @@
+{
+ "document": "Docs/Complicated/16512-18900.pdf",
+ "title": "Cap oil filter 16512-18900",
+ "dpi": 250,
+ "notes": [
+  "Read by Claude from a 500 dpi render on 2026-12-26, before any model read the drawing; not yet checked by a person.",
+  "Left out: surface finish marks, notes, title block, ruled tables, and the numberless '4-R' on 16512-18900."
+ ],
+ "expected": [
+  {
+   "id": 1,
+   "accept": [
+    "3-R6.5"
+   ]
+  },
+  {
+   "id": 2,
+   "accept": [
+    "3-Ø7"
+   ]
+  },
+  {
+   "id": 3,
+   "accept": [
+    "6-R20"
+   ]
+  },
+  {
+   "id": 4,
+   "accept": [
+    "3-2±0.1"
+   ]
+  },
+  {
+   "id": 5,
+   "accept": [
+    "57±0.2"
+   ]
+  },
+  {
+   "id": 6,
+   "accept": [
+    "35±0.2"
+   ]
+  },
+  {
+   "id": 7,
+   "accept": [
+    "20.5±0.2"
+   ]
+  },
+  {
+   "id": 8,
+   "accept": [
+    "Ø64 0/-0.4",
+    "Ø64 +0/-0.4",
+    "Ø64-0.4"
+   ]
+  },
+  {
+   "id": 9,
+   "accept": [
+    "Ø58±0.1"
+   ]
+  },
+  {
+   "id": 10,
+   "accept": [
+    "Ø52±0.1"
+   ]
+  },
+  {
+   "id": 11,
+   "accept": [
+    "Ø48 +0.4/0",
+    "Ø48 +0.4/-0",
+    "Ø48+0.4"
+   ]
+  },
+  {
+   "id": 12,
+   "accept": [
+    "Ø15.1±0.1"
+   ]
+  },
+  {
+   "id": 13,
+   "accept": [
+    "1.5±0.1"
+   ]
+  },
+  {
+   "id": 14,
+   "accept": [
+    "2±0.1"
+   ]
+  },
+  {
+   "id": 15,
+   "accept": [
+    "5±0.2"
+   ]
+  },
+  {
+   "id": 16,
+   "accept": [
+    "5±0.2"
+   ]
+  },
+  {
+   "id": 17,
+   "accept": [
+    "R2"
+   ]
+  },
+  {
+   "id": 18,
+   "accept": [
+    "⏥0.1"
+   ]
+  },
+  {
+   "id": 19,
+   "accept": [
+    "3-6.5±0.2"
+   ]
+  },
+  {
+   "id": 20,
+   "accept": [
+    "0.5"
+   ]
+  },
+  {
+   "id": 21,
+   "accept": [
+    "3-Ø11"
+   ]
+  },
+  {
+   "id": 22,
+   "accept": [
+    "2-R0.3"
+   ]
+  },
+  {
+   "id": 23,
+   "accept": [
+    "SR70"
+   ]
+  },
+  {
+   "id": 24,
+   "accept": [
+    "Ø20 +0.4/0",
+    "Ø20 +0.4/-0",
+    "Ø20+0.4"
+   ]
+  },
+  {
+   "id": 25,
+   "accept": [
+    "R0.6 OR LESS",
+    "R0.6"
+   ]
+  },
+  {
+   "id": 26,
+   "accept": [
+    "R4"
+   ]
+  },
+  {
+   "id": 27,
+   "accept": [
+    "R3"
+   ]
+  },
+  {
+   "id": 28,
+   "accept": [
+    "1.8 0/-0.1",
+    "1.8 +0/-0.1",
+    "1.8-0.1"
+   ]
+  },
+  {
+   "id": 29,
+   "accept": [
+    "9±0.2"
+   ]
+  },
+  {
+   "id": 30,
+   "accept": [
+    "12±0.2"
+   ]
+  },
+  {
+   "id": 31,
+   "accept": [
+    "3-R0.3 MAX.",
+    "3-R0.3 MAX",
+    "3-R0.3"
+   ]
+  },
+  {
+   "id": 32,
+   "accept": [
+    "3-R0.3 MAX.",
+    "3-R0.3 MAX",
+    "3-R0.3"
+   ]
+  },
+  {
+   "id": 33,
+   "accept": [
+    "Ø11 REF"
+   ]
+  },
+  {
+   "id": 34,
+   "accept": [
+    "29"
+   ]
+  },
+  {
+   "id": 35,
+   "accept": [
+    "3±0.1"
+   ]
+  },
+  {
+   "id": 36,
+   "accept": [
+    "4.5"
+   ]
+  },
+  {
+   "id": 37,
+   "accept": [
+    "EMBOSS HGT= 0.5",
+    "HGT= 0.5"
+   ]
+  }
+ ],
+ "noise_patterns": [
+  "^3\\.2$",
+  "^6\\.3$",
+  "^25$",
+  "^[A-Z]$",
+  "^SECTION",
+  "^SEE",
+  "^DETAIL",
+  "^SCALE",
+  "^NOTE",
+  "WEIGHT",
+  "^UNSPEC",
+  "^GROOVE",
+  "^INSIDE",
+  "DRG",
+  "^WHEN",
+  "^NOREV"
+ ]
+}

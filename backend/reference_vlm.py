@@ -54,7 +54,17 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 import vlm_reader
-from page_layout import LayoutBox, _detect_grid_cells, _extract_axis_lines, _ink_map
+from page_layout import (
+    TABLE_SPARSE_MAX_ARROW_EDGE_RATIO,
+    TABLE_VIEW_MIN_ARROW_EDGES,
+    LayoutBox,
+    _arrowed_edge_count,
+    _detect_grid_cells,
+    _extract_axis_lines,
+    _group_is_a_dimensioned_view,
+    _group_looks_like_a_table,
+    _ink_map,
+)
 from reference_table import (
     GridCell,
     GridTable,
@@ -150,6 +160,10 @@ dimensions in the drawing's views, with one row per part or variant number
 - "other": anything else, or not a table
 confidence is between 0 and 1. headers are the column headings you can read, \
 left to right, at most 30."""
+
+
+# A table's cells mostly hold text; a part view's are mostly empty.
+MIN_FILLED_SHARE = 0.5
 
 
 # --------------------------------------------------------------------------
@@ -446,6 +460,23 @@ def _shared_edges(a: LayoutBox, b: LayoutBox, slack: int) -> int:
     )
 
 
+def _is_part_view(group: Sequence[LayoutBox], ink: np.ndarray, *, page_height: int, tolerance: int) -> bool:
+    """Whether crossing outline and dimension lines, not rules, made ``group``.
+
+    Dimension lines end in arrowheads and a table's rules do not. Many arrowed
+    edges settle it; fewer do only where the cells do not look like a table's
+    either (81810200044 turned: its main view has 12% and 9%).
+    """
+
+    arrowed = sum(_arrowed_edge_count(ink, cell, page_height=page_height) for cell in group)
+    if arrowed < TABLE_VIEW_MIN_ARROW_EDGES:
+        return False
+    return _group_is_a_dimensioned_view(group, ink, page_height=page_height) or (
+        arrowed / (4 * len(group)) >= TABLE_SPARSE_MAX_ARROW_EDGE_RATIO
+        and not _group_looks_like_a_table(group, ink, page_height=page_height, tolerance=tolerance)
+    )
+
+
 def find_candidates(page: Image.Image, lines: PageLines | None = None) -> list[TableCandidate]:
     """Every region of the page that could be a table, largest first.
 
@@ -463,6 +494,7 @@ def find_candidates(page: Image.Image, lines: PageLines | None = None) -> list[T
     cells = _detect_grid_cells(
         lines.horizontal, lines.vertical, page_width=width, page_height=height, tolerance=lines.tolerance
     )
+    ink = _ink_map(page)
     frames = [f for f in closed_frames(lines) if f.width * f.height <= MAX_PAGE_FRACTION * page_area]
 
     found: list[TableCandidate] = []
@@ -473,6 +505,8 @@ def find_candidates(page: Image.Image, lines: PageLines | None = None) -> list[T
         x1, y1 = max(c.x1 for c in group), max(c.y1 for c in group)
         extent = LayoutBox(x0, y0, x1 - x0, y1 - y0)
         if extent.width * extent.height > MAX_PAGE_FRACTION * page_area:
+            continue
+        if _is_part_view(group, ink, page_height=height, tolerance=lines.tolerance):
             continue
         source = "ruled_grid"
         members = {id(c) for c in group}
@@ -1492,6 +1526,8 @@ def analyze_page(
     dimension_tables: list[DimensionTable] = []
     coordinate: ReferenceTable | None = None
     coordinate_id: str | None = None
+    filled: set[str] = set()
+
     def read(lattice: TableLattice) -> tuple[dict[str, str], set[str]]:
         if use_model:
             return read_cells_vlm(page, lattice, config, usage, ask=ask, cache=cache)
@@ -1502,6 +1538,8 @@ def analyze_page(
         assert lattice is not None
         started = time.perf_counter()
         texts, unread = read(lattice)
+        if sum(bool(text.strip()) for text in texts.values()) >= MIN_FILLED_SHARE * len(lattice.cells):
+            filled.add(candidate.id)
         usage.time("extract", started)
         started = time.perf_counter()
         kinds = _kinds_to_try(candidate, use_model=use_model, picked=candidate_id is not None)
@@ -1530,6 +1568,23 @@ def analyze_page(
                 dimension_tables.append(table)
                 _settle_kind(candidate, "dimension_table")
         usage.time("validate", started)
+
+    # Only proper tables are shown: not one of no known kind, one unsurely
+    # classified, or a "reference table" that did not read as one and is mostly
+    # empty cells. A full one that did not read (444111000006: mm and inch
+    # columns under one heading) is a table the inspector should see.
+    if region is None:
+        proven = {t.candidate_id for t in dimension_tables} | {coordinate_id, candidate_id}
+        candidates = [
+            c
+            for c in candidates
+            if c.id in proven
+            or (
+                c.kind != "other"
+                and (c.kind not in EXTRACTABLE_KINDS or c.id in filled)
+                and c.confidence >= MIN_CLASSIFICATION_CONFIDENCE
+            )
+        ]
 
     # ---- outcome
     valid_dimension = [t for t in dimension_tables if t.status == "valid"]

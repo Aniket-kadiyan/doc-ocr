@@ -57,6 +57,7 @@ from gdt_routes import router as gdt_router
 from inference_gate import inference_priority
 from ocr_capacity import build_ocr_capacity_status
 from ocr_pipeline import get_pipeline
+import gcp_vlm
 import reference_vlm
 from page_layout import analyze_page_layout
 from page_layout_cache import PageLayoutCache
@@ -457,13 +458,31 @@ def health() -> dict[str, Any]:
 
 @app.get("/ocr/runtime", dependencies=protected_request)
 def ocr_runtime() -> dict[str, Any]:
-    """Which reader, Qwen or PaddleOCR, scans are using. Cheap to poll."""
+    """Which reader, a model or PaddleOCR, scans are using. Cheap to poll."""
 
     status = vlm_reader.runtime_status()
     # Only the callout detector's scans read with the model.
     if not callout_detector.available():
-        status = {**status, "state": "off", "server": None}
+        status = {**status, "state": "off", "server": None, "model": None, "choices": []}
     return status
+
+
+class RuntimeModelRequest(BaseModel):
+    model: str
+
+
+@app.post("/ocr/runtime/model", dependencies=protected_request)
+def choose_ocr_model(request: RuntimeModelRequest) -> dict[str, Any]:
+    """Switch the Google Cloud server to another model and start it."""
+
+    if request.model not in vlm_reader.runtime_status()["choices"]:
+        raise HTTPException(status_code=400, detail="That model is not available.")
+    # The GPU holds one model: a scan under way would lose its reader.
+    if _get_scan_job_manager().capacity_status()["active_jobs"]:
+        raise HTTPException(status_code=409, detail="A scan is running. Switch the model when it has finished.")
+    vlm_reader.choose(request.model)
+    Thread(target=gcp_vlm.endpoint, daemon=True).start()
+    return ocr_runtime()
 
 
 @app.post("/checksheet/templates", dependencies=protected_request)

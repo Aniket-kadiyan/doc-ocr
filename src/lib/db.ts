@@ -17,6 +17,7 @@ import {
 } from "@/lib/balloonStyle";
 import type { BalloonStyleSelection } from "@/types/balloonStyle";
 import {
+  isNotAValue,
   normalizeReviewCandidateNumbers,
   withoutBlankBoxes,
 } from "@/lib/scanCandidateLifecycle";
@@ -143,10 +144,16 @@ export async function loadScanCandidates(
     withoutBlankBoxes(stored, (candidate) => candidate.rule)
     .map(({ projectId: _projectId, ...candidate }): ScanCandidate => {
       void _projectId;
-      // Projects saved with grey "Other" candidates open with them in review.
+      // Older projects open with their "Other" candidates in review, except
+      // the ones that are surely not values, and those leave the review.
       return {
         ...candidate,
-        state: candidate.state === "other" ? "review" : candidate.state,
+        state:
+          candidate.state === "ignored"
+            ? "ignored"
+            : isNotAValue(candidate)
+              ? "other"
+              : "review",
         restoreState:
           candidate.restoreState === "other" ? "review" : candidate.restoreState,
       };

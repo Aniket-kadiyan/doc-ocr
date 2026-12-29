@@ -1,0 +1,322 @@
+{
+ "document": "Docs/Complicated/PIPE_COMP_INTAKE.pdf",
+ "title": "Pipe comp intake",
+ "dpi": 250,
+ "notes": [
+  "Read by Claude from a 500 dpi render on 2026-12-26, before any model read the drawing; not yet checked by a person.",
+  "Left out: surface finish marks, notes, title block, ruled tables, and the numberless '4-R' on 16512-18900."
+ ],
+ "expected": [
+  {
+   "id": 1,
+   "accept": [
+    "2-Ø6.3 CORED HOLE 2-Ø6.3 HOLE",
+    "2-Ø6.3 CORED HOLE 2-Ø6.3 HOLE 25",
+    "2-Ø6.3 CORED HOLE",
+    "2-Ø6.3 HOLE",
+    "2-Ø6.3 HOLE 25"
+   ]
+  },
+  {
+   "id": 2,
+   "accept": [
+    "2-Ø6.3 CORED HOLE 2-Ø6.3 HOLE",
+    "2-Ø6.3 CORED HOLE 2-Ø6.3 HOLE 25",
+    "2-Ø6.3 CORED HOLE",
+    "2-Ø6.3 HOLE",
+    "2-Ø6.3 HOLE 25"
+   ]
+  },
+  {
+   "id": 3,
+   "accept": [
+    "2-Ø13 SF",
+    "2-Ø13 SF DRAFT ANGLE 1° MAX",
+    "2-Ø13 SF DRAFT ANGLE 1° MAX.",
+    "2-Ø13 SF 25",
+    "2-Ø13 SF 25 DRAFT ANGLE 1° MAX",
+    "2-Ø13 SF 25 DRAFT ANGLE 1° MAX."
+   ]
+  },
+  {
+   "id": 4,
+   "accept": [
+    "2-Ø13 SF",
+    "2-Ø13 SF DRAFT ANGLE 1° MAX",
+    "2-Ø13 SF DRAFT ANGLE 1° MAX.",
+    "2-Ø13 SF 25",
+    "2-Ø13 SF 25 DRAFT ANGLE 1° MAX",
+    "2-Ø13 SF 25 DRAFT ANGLE 1° MAX."
+   ]
+  },
+  {
+   "id": 5,
+   "accept": [
+    "Ø14"
+   ]
+  },
+  {
+   "id": 6,
+   "accept": [
+    "12°"
+   ]
+  },
+  {
+   "id": 7,
+   "accept": [
+    "23.3"
+   ]
+  },
+  {
+   "id": 8,
+   "accept": [
+    "4.4±0.03 (HOLE) MOUTH C0.5 MAX.",
+    "4.4±0.03 (HOLE)",
+    "4.4±0.03"
+   ]
+  },
+  {
+   "id": 9,
+   "accept": [
+    "2-R0.4"
+   ]
+  },
+  {
+   "id": 10,
+   "accept": [
+    "2-R0.3"
+   ]
+  },
+  {
+   "id": 11,
+   "accept": [
+    "4-R6"
+   ]
+  },
+  {
+   "id": 12,
+   "accept": [
+    "15°"
+   ]
+  },
+  {
+   "id": 13,
+   "accept": [
+    "35.4°"
+   ]
+  },
+  {
+   "id": 14,
+   "accept": [
+    "4-R10"
+   ]
+  },
+  {
+   "id": 15,
+   "accept": [
+    "2-R7"
+   ]
+  },
+  {
+   "id": 16,
+   "accept": [
+    "Ø36"
+   ]
+  },
+  {
+   "id": 17,
+   "accept": [
+    "44±0.1"
+   ]
+  },
+  {
+   "id": 18,
+   "accept": [
+    "44±0.1"
+   ]
+  },
+  {
+   "id": 19,
+   "accept": [
+    "73.6"
+   ]
+  },
+  {
+   "id": 20,
+   "accept": [
+    "13"
+   ]
+  },
+  {
+   "id": 21,
+   "accept": [
+    "(12°)"
+   ]
+  },
+  {
+   "id": 22,
+   "accept": [
+    "(18.5)"
+   ]
+  },
+  {
+   "id": 23,
+   "accept": [
+    "Ø32±0.1"
+   ]
+  },
+  {
+   "id": 24,
+   "accept": [
+    "Ø26±0.1"
+   ]
+  },
+  {
+   "id": 25,
+   "accept": [
+    "Ø20"
+   ]
+  },
+  {
+   "id": 26,
+   "accept": [
+    "1.5°"
+   ]
+  },
+  {
+   "id": 27,
+   "accept": [
+    "1.5°"
+   ]
+  },
+  {
+   "id": 28,
+   "accept": [
+    "12°"
+   ]
+  },
+  {
+   "id": 29,
+   "accept": [
+    "2.5°"
+   ]
+  },
+  {
+   "id": 30,
+   "accept": [
+    "2.5°"
+   ]
+  },
+  {
+   "id": 31,
+   "accept": [
+    "12.9"
+   ]
+  },
+  {
+   "id": 32,
+   "accept": [
+    "Ø24"
+   ]
+  },
+  {
+   "id": 33,
+   "accept": [
+    "2-10"
+   ]
+  },
+  {
+   "id": 34,
+   "accept": [
+    "⏥0.2"
+   ]
+  },
+  {
+   "id": 35,
+   "accept": [
+    "⏥0.2"
+   ]
+  },
+  {
+   "id": 36,
+   "accept": [
+    "1.8±0.1"
+   ]
+  },
+  {
+   "id": 37,
+   "accept": [
+    "8"
+   ]
+  },
+  {
+   "id": 38,
+   "accept": [
+    "8"
+   ]
+  },
+  {
+   "id": 39,
+   "accept": [
+    "3.5 CONST",
+    "3.5"
+   ]
+  },
+  {
+   "id": 40,
+   "accept": [
+    "Ø35.4"
+   ]
+  },
+  {
+   "id": 41,
+   "accept": [
+    "2-R6.5"
+   ]
+  },
+  {
+   "id": 42,
+   "accept": [
+    "R2"
+   ]
+  },
+  {
+   "id": 43,
+   "accept": [
+    "2.4 0/-0.2",
+    "2.4 +0/-0.2",
+    "2.4-0.2"
+   ]
+  },
+  {
+   "id": 44,
+   "accept": [
+    "(3)"
+   ]
+  },
+  {
+   "id": 45,
+   "accept": [
+    "(Ø26)"
+   ]
+  }
+ ],
+ "noise_patterns": [
+  "^3\\.2$",
+  "^6\\.3$",
+  "^25$",
+  "^[A-Z]$",
+  "^SECTION",
+  "^SEE",
+  "^DETAIL",
+  "^SCALE",
+  "^NOTE",
+  "WEIGHT",
+  "^UNSPEC",
+  "^GROOVE",
+  "^INSIDE",
+  "DRG",
+  "^WHEN",
+  "^NOREV"
+ ]
+}

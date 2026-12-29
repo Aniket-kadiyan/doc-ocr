@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from "react";
 import {
+    chooseOcrModel,
     describeRuntime,
     fetchOcrRuntime,
+    modelName,
     type OcrRuntime,
 } from "@/lib/ocrRuntime";
 
@@ -35,11 +37,12 @@ function ChipIcon() {
     );
 }
 
-/** Which reader scans are using, Qwen or PaddleOCR; click for details. */
+/** Which reader scans are using; click for details and to switch the model. */
 export function RuntimeStatus() {
     // undefined until the first answer, so it never flashes "Offline".
     const [runtime, setRuntime] =
         useState<OcrRuntime | null | undefined>(undefined);
+    const [switchError, setSwitchError] = useState("");
 
     useEffect(() => {
         let active = true;
@@ -61,6 +64,19 @@ export function RuntimeStatus() {
     }, []);
 
     if (runtime === undefined) return null;
+
+    const switchTo = async (model: string) => {
+        setSwitchError("");
+        try {
+            setRuntime(await chooseOcrModel(model));
+        } catch (error) {
+            setSwitchError(
+                error instanceof Error
+                    ? error.message
+                    : "Could not switch the model."
+            );
+        }
+    };
 
     const badge = describeRuntime(runtime);
 
@@ -88,11 +104,44 @@ export function RuntimeStatus() {
                 <p className="mt-1">{badge.detail}</p>
                 {runtime?.last_reply_at && (
                     <p className="mt-2">
-                        Qwen last answered:{" "}
+                        {modelName(runtime.model)} last answered:{" "}
                         {new Date(
                             runtime.last_reply_at * 1000
                         ).toLocaleString()}
                     </p>
+                )}
+                {runtime && runtime.choices.length > 1 && (
+                    <div className="mt-3">
+                        <p className="font-semibold text-[#4e5c6e]">
+                            Read scans with
+                        </p>
+                        <div className="mt-1 flex gap-2">
+                            {runtime.choices.map((model) => (
+                                <button
+                                    key={model}
+                                    type="button"
+                                    aria-pressed={model === runtime.model}
+                                    disabled={
+                                        model === runtime.model ||
+                                        runtime.state === "starting"
+                                    }
+                                    onClick={() => void switchTo(model)}
+                                    className="flex-1 rounded-lg border border-[#dce4ee] px-3 py-1.5 font-semibold text-[#4e5c6e] transition hover:bg-[#f2f6fb] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#d7e7fa] disabled:cursor-default disabled:opacity-60 aria-pressed:border-[#27845d] aria-pressed:bg-[#eaf5f0] aria-pressed:text-[#27845d] aria-pressed:opacity-100"
+                                >
+                                    {modelName(model)}
+                                </button>
+                            ))}
+                        </div>
+                        <p className="mt-1">
+                            Switching takes a few minutes and applies to
+                            everyone using this server.
+                        </p>
+                        {switchError && (
+                            <p role="alert" className="mt-1 text-[#c4473c]">
+                                {switchError}
+                            </p>
+                        )}
+                    </div>
                 )}
                 <p className="mt-2 border-t border-[#e5ebf2] pt-2">
                     PDFs with selectable text are read directly, and Draw Value

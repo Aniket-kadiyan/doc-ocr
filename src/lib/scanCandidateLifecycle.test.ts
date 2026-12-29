@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ignoreScanCandidate,
+  isNotAValue,
   mergeScanCandidates,
   normalizeReviewCandidateNumbers,
   restoreScanCandidate,
@@ -127,5 +128,39 @@ describe("withoutBlankBoxes", () => {
         (item) => item.id
       )
     ).toEqual(["C", "table"]);
+  });
+});
+
+describe("isNotAValue", () => {
+  const read = (text: string, rule: string, confidence = 0.9) =>
+    isNotAValue({ text, rule, confidence });
+
+  it.each([
+    ["B", "no_numeric_component"],
+    ["C-C", "no_numeric_component"],
+    ["NO BURRS バリなきこと", "no_numeric_component"],
+    ["重量 WEIGHT", "table_region"],
+    ["F(2:1)", "invalid_engineering_value"],
+  ])("sets %s aside", (text, rule) => {
+    expect(read(text, rule)).toBe(true);
+  });
+
+  it.each([
+    // Real dimensions a table mask or a note rule covered.
+    ["Ø45", "table_region"],
+    ["10", "table_region"],
+    ["ØC", "table_region"],
+    ["0.40(NOTE-7) (TYP)", "note_information"],
+    // A radius that lost its number, and a box that was not read.
+    ["R*", "no_numeric_component"],
+    ["", "no_numeric_component"],
+    // A label the reference-table search found.
+    ["B", "label_search"],
+  ])("keeps %s in review", (text, rule) => {
+    expect(read(text, rule)).toBe(false);
+  });
+
+  it("keeps an unsure read in review", () => {
+    expect(read("市局", "no_numeric_component", 0.47)).toBe(false);
   });
 });
